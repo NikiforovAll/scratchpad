@@ -82,6 +82,15 @@ test("a non-loopback Host is refused even with the token", async () => {
   expect(await rawGet(`/__scratch/health?t=${ready.token}`, `localhost:${ready.port}`)).toBe(200);
 });
 
+test("the event stream outlives Bun's 10 s idle timeout", async () => {
+  const reader = (await fetch(`${base()}/events?t=${ready.token}`)).body!.getReader();
+  await reader.read();
+  const next = reader.read().then(() => "closed", () => "closed");
+  const result = await Promise.race([next, Bun.sleep(14_000).then(() => "open")]);
+  await reader.cancel();
+  expect(result).toBe("open");
+}, 18_000);
+
 test("exits when stdin closes", async () => {
   const exited = new Promise<number | null>((res) => child.on("exit", (code) => res(code)));
   child.stdin!.end();

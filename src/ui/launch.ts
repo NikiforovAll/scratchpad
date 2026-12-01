@@ -707,7 +707,7 @@ async function serveBrowser(
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    async fetch(req) {
+    async fetch(req, srv) {
       const url = new URL(req.url);
       if (!hostOk(req.headers.get("host"))) return new Response("Forbidden", { status: 403 });
       if (!tokenOk(url.searchParams.get("t"))) return new Response("Unauthorized", { status: 401 });
@@ -764,6 +764,8 @@ async function serveBrowser(
       // necessary) → the page hard-reloads; else it fetches /data and patches in
       // place. The controller is tracked so broadcast() can reach every client.
       if (req.method === "GET" && url.pathname === "/events") {
+        // Bun.serve closes a connection idle for 10 s (idleTimeout), and a stream with no edits is idle.
+        srv.timeout(req, 0);
         let self: ReadableStreamDefaultController | null = null;
         const stream = new ReadableStream({
           start(controller) {
