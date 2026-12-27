@@ -79,6 +79,10 @@ scratch comments <pad> [<file>] [--dir <root>] [--json]
     # read inline comments left in the viewer back out — quote, file:line,
     # section heading, and context. <file> filters by path, glob, or substring.
 
+scratch lint <pad> [--dir <root>] [--related] [--json]
+    # report broken links and headings, missing files and unresolved related pads.
+    # exit 1 on an error.
+
 scratch rm <pad> [<file>] [--dir <root>] [--force]
     # with <file>: unregister (file left on disk).  without: delete pad (--force).
 

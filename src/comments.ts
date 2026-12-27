@@ -148,7 +148,7 @@ const ENTITIES: Record<string, string> = {
 };
 /** Decode the entities a browser would have turned back into text — the anchor was
  * captured from the RENDERED page, so its quote holds the character, not the entity. */
-function decodeEntities(s: string): string {
+export function decodeEntities(s: string): string {
   return s.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, ref: string) => {
     if (ref[0] === "#") {
       const code = ref[1]?.toLowerCase() === "x" ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);

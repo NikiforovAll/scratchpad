@@ -5,7 +5,7 @@
 import { parseArgs } from "node:util";
 import pkg from "../package.json" with { type: "json" };
 import { bold, cyan, dim, red } from "./colors.ts";
-import { cmdAdd, cmdComments, cmdExport, cmdImport, cmdLs, cmdNew, cmdPreview, cmdRm, cmdShow, cmdUi, defaultIO, type IO } from "./commands.ts";
+import { cmdAdd, cmdComments, cmdExport, cmdImport, cmdLint, cmdLs, cmdNew, cmdPreview, cmdRm, cmdShow, cmdUi, defaultIO, type IO } from "./commands.ts";
 
 // A function, not a const: styling is decided per call (TTY/NO_COLOR), so it
 // must not be baked in at import time.
@@ -43,6 +43,14 @@ ${bold("USAGE")}
               and --json adds pads:[<name>].
       --rm <id,..>  delete comments by id (comma-separated) after acting on them —
               the close of the feedback loop. Ids come from the --json output.
+
+  ${cyan("scratch lint")} <pad> ${dim("[--dir <root>] [--related] [--json]")}
+      Report what is broken in a pad: links to missing files, #heading links with no
+      such heading, registered files missing on disk, and "related" entries that do
+      not resolve. Reads every markdown note, registered or not; changes nothing.
+      Exits 1 when there is an error, 0 when there is none.
+      --related  cover the pad's set (see PAD SETS); each problem carries "pad".
+      --json  emit {pad, errors, problems:[{level, rule, file, line, message}]}.
 
   ${cyan("scratch rm")} <pad> [<file>] ${dim("[--dir <root>] [--force]")}
       With <file>: unregister it (file on disk untouched).
@@ -94,8 +102,8 @@ ${bold("ADDRESSING")}
 ${bold("PAD SETS")}
   "related": ["other-pad", {"pad": "../x", "rel": "feeds"}] in scratchpad.json
   links pads. A name resolves among the pad's siblings, then under root; a path
-  is relative to the pad. ui, export and comments --related on a pad cover the
-  pad, the pads it lists, and the pads that list it — one level, each pad once.
+  is relative to the pad. ui, export, comments --related and lint --related on a
+  pad cover the pad, the pads it lists, and the pads that list it — one level, each pad once.
 
   ${cyan("-h, --help")}        Show this help.
   ${cyan("-v, --version")}     Show version.`;
@@ -161,6 +169,8 @@ export async function run(argv: string[], io: IO = defaultIO): Promise<number> {
       return cmdShow({ pad: rest[0], file: rest[1], dir: v.dir, json: v.json }, io);
     case "comments":
       return cmdComments({ pad: rest[0], file: v.file, dir: v.dir, json: v.json, rm: v.rm, related: v.related }, io);
+    case "lint":
+      return cmdLint({ pad: rest[0], dir: v.dir, json: v.json, related: v.related }, io);
     case "rm":
       return cmdRm({ pad: rest[0], file: rest[1], dir: v.dir, force: v.force }, io);
     case "ui":

@@ -200,12 +200,23 @@ function imageDataUri(buf: Buffer, ext: string): string {
 /** Extract the bare src token from an ![](...) destination — drops an optional
  * "title" and surrounding <...>. Must mirror the client's extraction so the
  * server-built asset key matches the client lookup. */
-function imageSrcToken(raw: string): string {
+export function imageSrcToken(raw: string): string {
   let s = raw.trim();
   const sp = s.search(/\s/);
   if (sp >= 0) s = s.slice(0, sp);
   if (s.startsWith("<") && s.endsWith(">")) s = s.slice(1, -1);
   return s;
+}
+
+/** Absolute path of an inline `![](src)` asset, relative to the doc's dir. */
+export function inlineAssetPath(src: string, baseDir: string): string {
+  let rel = src;
+  try {
+    rel = decodeURIComponent(src); // paths may be percent-encoded (e.g. %20)
+  } catch {
+    // malformed escape — fall back to the raw token
+  }
+  return isAbsolute(rel) ? rel : resolve(baseDir, rel);
 }
 
 /** Embed each local file referenced by a markdown `![alt](src)` so the page stays
@@ -226,13 +237,7 @@ async function embedInlineAssets(markdown: string, baseDir: string): Promise<Rec
     const ext = extname(src).toLowerCase();
     const isImage = IMAGE_EXT.has(ext), isHtml = HTML_EXT.has(ext);
     if (!isImage && !isHtml) continue;
-    let rel = src;
-    try {
-      rel = decodeURIComponent(src); // paths may be percent-encoded (e.g. %20)
-    } catch {
-      // malformed escape — fall back to the raw token
-    }
-    const file = Bun.file(isAbsolute(rel) ? rel : resolve(baseDir, rel));
+    const file = Bun.file(inlineAssetPath(src, baseDir));
     if (file.size > (isImage ? MAX_IMAGE_BYTES : MAX_EMBED_BYTES)) continue; // 0 for a missing file → falls through to the read
     try {
       assets[src] = isImage
@@ -258,7 +263,7 @@ function classifyExt(ext: string): Kind | null {
  * dotfiles (extname(".env") is "") and stacked suffixes (".env.sample"), so walk
  * the dotted segments right to left — a real extension still wins ("app.env.json"
  * is code). null = unknown, which the caller settles by sniffing the bytes. */
-function classify(name: string): Kind | null {
+export function classify(name: string): Kind | null {
   const parts = basename(name).toLowerCase().split(".");
   for (let i = parts.length - 1; i >= 1; i--) {
     const hit = classifyExt("." + parts[i]);
@@ -1209,7 +1214,7 @@ function cmtAnchorFromRange(container, range) {
 // Client-side: tree nav, preview switching, minimal markdown renderer, raw/
 // rendered toggle, syntax highlighting (if hljs present), mermaid (if present),
 // and auto-detected theme. Kept dependency-free; vendored libs are optional.
-const CLIENT_JS = String.raw`
+const CLIENT_HEAD_JS = String.raw`
 let DATA = JSON.parse(document.getElementById('data').textContent);
 const FONT_PRESETS = ${JSON.stringify(FONT_PRESETS)};
 const READING_FONTS = ${JSON.stringify(READING_FONTS)};
@@ -1236,10 +1241,6 @@ const HAS_HOST = !EXPORT_MODE && ((window.chrome && window.chrome.webview) || /^
 // The browser server rejects any request without the token it put in the page URL.
 const HOST_TOKEN = (() => { try { return new URLSearchParams(location.search).get('t'); } catch (_) { return null; } })();
 const hostUrl = (p) => HOST_TOKEN ? p + (p.indexOf('?') < 0 ? '?' : '&') + 't=' + encodeURIComponent(HOST_TOKEN) : p;
-const esc = (s) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-// A pad path stripped to its basename without extension — how a wikilink [[name]]
-// refers to a file (matched case-insensitively in mdInline).
-const baseNoExt = (p) => p.replace(/^.*\//, '').replace(/\.[^./]+$/, '');
 
 // Wrap an author HTML doc/fragment as srcdoc for a sandboxed iframe (used by
 // ![](file.html) embeds). color-scheme follows the host theme; a ResizeObserver
@@ -1429,6 +1430,18 @@ function htmlFrameDoc(fragment) {
     + followTheme(fragment, dark)
     + FRAME_SCRIPT;
 }
+
+`;
+
+// Split out of the client script because `scratch lint` evaluates it too (see
+// src/lint.ts), so a link or heading resolves the same way in both. Must not touch
+// the DOM. A caller has to declare `currentRef`, and also `htmlFrameDoc` and
+// `EMBED_CHIP` if it passes a file with embedded `.html` assets.
+export const MD_JS = String.raw`
+const esc = (s) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// A pad path stripped to its basename without extension — how a wikilink [[name]]
+// refers to a file (matched case-insensitively in mdInline).
+const baseNoExt = (p) => p.replace(/^.*\//, '').replace(/\.[^./]+$/, '');
 
 // Footnote registry for the current renderMarkdown pass (Pandoc/GFM [^id] refs +
 // [^id]: defs). Set/reset by renderMarkdown; null outside a render so mdInline
@@ -1898,6 +1911,38 @@ function renderMarkdown(src) {
   return html;
 }
 
+// Resolve a relative link target against the current file's directory → a pad
+// path. Pads are usually flat, but handle ./ and ../ segments anyway.
+function resolveRel(from, rel) {
+  // Leading '/' = pad-root-absolute (skip relative resolution). Author-written
+  // /links use it; mdInline's wikilinks also rely on it — they emit href="/<path>"
+  // to hand the click handler an already-exact pad path.
+  if (rel.startsWith('/')) return rel.replace(/^\/+/, '');
+  const base = from.split('/').slice(0, -1);
+  rel.split('/').forEach(p => { if (p === '..') base.pop(); else if (p !== '.' && p !== '') base.push(p); });
+  return base.join('/');
+}
+
+// Tests whether a pad path is the one a link in the file at from points to.
+function linkMatcher(from, filePart) {
+  const target = resolveRel(from, filePart);
+  return p => p === target || p === filePart || p.endsWith('/' + target);
+}
+// One slugger per document: a repeated heading gets a -1, -2 suffix.
+function headingSlugger() {
+  const used = {};
+  return (t) => {
+    // GFM slug: drop everything but [a-z0-9], space and hyphen, then map each
+    // space to ONE hyphen. Must NOT collapse runs — "A — B" loses the em-dash to
+    // two spaces → "a--b" (double hyphen), which is the id GitHub/the author links to.
+    let base = (t || '').toLowerCase().replace(/[^a-z0-9 -]+/g, '').replace(/ /g, '-').replace(/^-+|-+$/g, '') || 'section';
+    if (used[base] == null) { used[base] = 0; return base; }
+    return base + '-' + (++used[base]);
+  };
+}
+`;
+
+const CLIENT_TAIL_JS = String.raw`
 // Highlight a code string with hljs for a given language; falls back to escaped
 // plain text when hljs or the grammar is unavailable.
 function hlCode(code, lang) {
@@ -1952,18 +1997,6 @@ function setRaw(v) {
 let ITEMS = [];           // flat [{pad,f}] in tree order — for j/k navigation
 let curIdx = -1;          // index of selected file within ITEMS
 let lastTreeHtml = null;  // last tree markup rendered — skip DOM swap when unchanged
-
-// Resolve a relative link target against the current file's directory → a pad
-// path. Pads are usually flat, but handle ./ and ../ segments anyway.
-function resolveRel(from, rel) {
-  // Leading '/' = pad-root-absolute (skip relative resolution). Author-written
-  // /links use it; mdInline's wikilinks also rely on it — they emit href="/<path>"
-  // to hand the click handler an already-exact pad path.
-  if (rel.startsWith('/')) return rel.replace(/^\/+/, '');
-  const base = from.split('/').slice(0, -1);
-  rel.split('/').forEach(p => { if (p === '..') base.pop(); else if (p !== '.' && p !== '') base.push(p); });
-  return base.join('/');
-}
 
 // mermaid derives its shades with its own color parser, which reads hex but not
 // color-mix(), so the blends are done here from the palette's hex values.
@@ -3602,15 +3635,7 @@ function buildToc() {
   if (tocObserver) { tocObserver.disconnect(); tocObserver = null; }
   const md = document.querySelector('#preview .md');
   const heads = md ? Array.from(md.querySelectorAll('h1, h2, h3, h4, h5, h6')) : [];
-  const used = {};
-  const slug = (t) => {
-    // GFM slug: drop everything but [a-z0-9], space and hyphen, then map each
-    // space to ONE hyphen. Must NOT collapse runs — "A — B" loses the em-dash to
-    // two spaces → "a--b" (double hyphen), which is the id GitHub/the author links to.
-    let base = (t || '').toLowerCase().replace(/[^a-z0-9 -]+/g, '').replace(/ /g, '-').replace(/^-+|-+$/g, '') || 'section';
-    if (used[base] == null) { used[base] = 0; return base; }
-    return base + '-' + (++used[base]);
-  };
+  const slug = headingSlugger();
   // Assign GFM heading ids before the <2-heading early return, so in-page anchor
   // links ([x](#heading)) resolve even on docs with too few headings for a TOC.
   const labels = heads.map(headText);
@@ -4399,7 +4424,6 @@ previewEl.addEventListener('click', (e) => {
     if (t) { pinAnchor(t); flashTarget(t); }
     return;
   }
-  const target = resolveRel(currentRef.f.path, filePart);
   const pad = currentRef.pad;
   // A file registered in another pad of the set: open it there (the server
   // resolved the href; see collectCrossPadLinks).
@@ -4409,7 +4433,7 @@ previewEl.addEventListener('click', (e) => {
   if (xf) { renderPreview(xpad, xf, hash ? { anchor: hash } : { top: true }); return; }
   // One matcher for both lookups below — visible files and hidden paths must
   // resolve links by the same rules.
-  const matchesLink = p => p === target || p === filePart || p.endsWith('/' + target);
+  const matchesLink = linkMatcher(currentRef.f.path, filePart);
   const f = pad.files.find(x => matchesLink(x.path));
   // Cross-file link: open the doc at its #fragment, or at the top for a plain link
   // — following a link is a fresh read, NOT a resume (that's reserved for the nav).
@@ -5278,3 +5302,5 @@ if (window.__vendorReady) {
   window.__vendorReady.finally(vendorDone);
 }
 `;
+
+const CLIENT_JS = CLIENT_HEAD_JS + MD_JS + CLIENT_TAIL_JS;

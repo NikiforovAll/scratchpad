@@ -31,7 +31,9 @@ the CLI lives; don't look there for an entrypoint to invoke.
              scratch ls "<name>"  # files in a pad
              scratch show "<name>" <file>
              scratch comments "<name>"   # inline comments left in the viewer
-             # add --json to `ls`/`show <file>`/`comments` for machine-readable output (agents)
+             scratch lint "<name>"       # broken links, headings and files; exit 1 on an error.
+                                         # Run it after you rename, move or delete notes.
+             # add --json to `ls`/`show <file>`/`comments`/`lint` for machine-readable output (agents)
 
 5. BROWSE:   scratch ui "<name>"  # see viewer note — launch backgrounded
 ```

@@ -7,7 +7,7 @@
 
 import { readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { hasManifest, readManifest, relatedRefs, type Manifest } from "./manifest.ts";
+import { hasManifest, readManifest, relatedRefs, type Manifest, type RelatedRef } from "./manifest.ts";
 
 /** Directories never descended into during a scan. */
 const IGNORE_DIRS = new Set(["node_modules", ".git", ".hg", ".svn", "dist", "build"]);
@@ -154,6 +154,16 @@ async function resolveRelated(ref: string, from: Pad, root: string): Promise<Pad
   return (await resolvePad(ref, dirname(from.dir))) ?? (await resolvePad(ref, root));
 }
 
+/** Every `related` ref of `pad` with the pad it resolves to, or null. */
+export function resolveRelatedRefs(pad: Pad, root: string): Promise<{ ref: RelatedRef; target: Pad | null }[]> {
+  return Promise.all(
+    relatedRefs(pad.manifest).map(async (ref) => ({
+      ref,
+      target: await resolveRelated(ref.pad, pad, root).catch(() => null),
+    })),
+  );
+}
+
 /**
  * The opened pad plus the pads it is related to, one level deep and each pad
  * once: pads it lists in `related` ("out"), then pads under the scan root that
@@ -169,15 +179,15 @@ export async function resolvePadSet(
 ): Promise<Pad[]> {
   const out: Pad[] = [{ ...pad, set: { primary: true } }];
   const seen = new Set([pathKey(pad.dir)]);
-  const refs = relatedRefs(pad.manifest);
-  const resolved = await Promise.all(refs.map((ref) => resolveRelated(ref.pad, pad, root).catch(() => null)));
-  refs.forEach((ref, i) => {
-    const r = resolved[i];
-    if (!r) return warn(`related pad "${ref.pad}" (listed in ${pad.manifest.name}) not found`);
-    if (seen.has(pathKey(r.dir))) return;
+  for (const { ref, target: r } of await resolveRelatedRefs(pad, root)) {
+    if (!r) {
+      warn(`related pad "${ref.pad}" (listed in ${pad.manifest.name}) not found`);
+      continue;
+    }
+    if (seen.has(pathKey(r.dir))) continue;
     seen.add(pathKey(r.dir));
     out.push({ ...r, set: { direction: "out", ...(ref.rel ? { rel: ref.rel } : {}) } });
-  });
+  }
   const rel = relative(root, pad.dir);
   const scanRoot = rel && !rel.startsWith("..") && !isAbsolute(rel) ? root : dirname(pad.dir);
   // Inbound refs are matched against the opened pad directly, not resolved, so

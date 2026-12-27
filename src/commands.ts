@@ -5,13 +5,14 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, rm as fsRm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { bold, cyan, dim, fail, note, ok, warn } from "./colors.ts";
+import { bold, cyan, dim, fail, note, ok, red, warn } from "./colors.ts";
 import {
   exportFileSlug,
   findPads,
   resolveEntryPath,
   resolvePad,
   resolvePadSet,
+  resolveRelatedRefs,
   resolveRoot,
   setLabel,
   slugify,
@@ -33,6 +34,7 @@ import {
   type FileType,
 } from "./manifest.ts";
 import type { CommentItem } from "./comments.ts";
+import type { LintProblem } from "./lint.ts";
 import type { UiSettings } from "./ui/render.ts";
 
 export interface IO {
@@ -435,6 +437,55 @@ export async function cmdComments(
     }
   }
   return 0;
+}
+
+/** scratch lint <pad> [--dir <root>] [--related] [--json] — report what is broken
+ * in a pad; never changes a file. */
+export async function cmdLint(
+  args: { pad?: string; dir?: string; json?: boolean; related?: boolean },
+  io: IO,
+): Promise<number> {
+  if (!args.pad) {
+    fail(io, "usage: scratch lint <pad> [--dir <root>] [--related] [--json]");
+    return 2;
+  }
+  const root = resolveRoot(args.dir);
+  const pad = await resolvePad(args.pad, root);
+  if (!pad) {
+    fail(io, `no scratchpad "${args.pad}" found under ${root}`);
+    return 1;
+  }
+  const { lintPad } = await import("./lint.ts");
+  const pads = args.related ? await resolvePadSet(pad, root) : [pad];
+  const multi = pads.length > 1;
+  const lists = await Promise.all(
+    pads.map(async (p): Promise<LintProblem[]> => {
+      const list = await lintPad(p, await resolveRelatedRefs(p, root), pads);
+      return multi ? list.map((it) => ({ pad: p.manifest.name, ...it })) : list;
+    }),
+  );
+  const problems = lists.flat();
+  const errors = problems.length;
+  const code = errors ? 1 : 0;
+
+  if (args.json) {
+    emitJson(io, {
+      pad: pad.manifest.name,
+      ...(multi ? { pads: pads.map((p) => p.manifest.name) } : {}),
+      errors,
+      problems,
+    });
+    return code;
+  }
+  if (!errors) {
+    ok(io, `no problems in ${bold(setLabel(pads))}`);
+    return code;
+  }
+  for (const p of problems) {
+    io.out(`${p.pad ? p.pad + "/" : ""}${p.file}:${p.line}  ${red(p.level)}  ${p.message}`);
+  }
+  io.out(`${errors} error${errors === 1 ? "" : "s"} in ${bold(setLabel(pads))}`);
+  return code;
 }
 
 /** scratch rm <pad> [<file>] [--dir <root>] [--force] */

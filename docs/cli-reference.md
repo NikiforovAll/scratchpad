@@ -66,6 +66,36 @@ Read the inline comments left in the [viewer](/viewer#inline-comments) back out 
 
 Comments whose quoted text can no longer be found are reported as **orphaned**, never dropped.
 
+## `scratch lint`
+
+```bash
+scratch lint <pad> [--dir <root>] [--related] [--json]
+```
+
+Report what is broken in a pad, without changing a file. It reads every markdown note in the pad folder, registered or not, and resolves links as the [viewer](/viewer) does.
+
+| Rule | Reported when |
+|------|---------------|
+| `broken-link` | A link, image or embedded `.html` points to a file that does not exist, or a `[[wikilink]]` matches no registered file. |
+| `missing-heading` | A `#heading` link, in the same note or another one, has no such heading. |
+| `missing-file` | A registered file, or the source of a [linked](#scratch-add) one, is missing on disk. |
+| `unresolved-related` | A [`related`](#pad-sets) entry does not resolve to a pad. |
+
+Links to web addresses are not checked, and text in code is not a link. A subfolder with its own `scratchpad.json` is another pad and is skipped.
+
+| Flag | Meaning |
+|------|---------|
+| `--related` | Cover the pad's [set](#pad-sets). Each problem carries `pad`; `--json` adds `pads`. |
+| `--json` | `{pad, errors, problems: [{level, rule, file, line, message}]}`. Paths are relative to the pad. |
+
+The exit code is 1 when there is an error, and 0 when there is none.
+
+```text
+notes.md:12  error  link to "auth.md": file does not exist
+project.md:8  error  no heading "#rollout" in plan.md
+2 errors in api-design
+```
+
 ## `scratch rm`
 
 ```bash
@@ -162,6 +192,6 @@ Link pads that depend on each other with a top-level `related` list in `scratchp
 ```
 
 - An entry is a pad name or a path. A name resolves among the pad's sibling folders first, then under the root. A path is relative to the pad's folder. `rel` is an optional label shown in the viewer.
-- `scratch ui <pad>`, `scratch export <pad>` and `scratch comments <pad> --related` cover the set: the pad, the pads it lists, and the pads that list it. One level only, each pad once. A ref that does not resolve prints a warning and is skipped.
+- `scratch ui <pad>`, `scratch export <pad>`, `scratch comments <pad> --related` and `scratch lint <pad> --related` cover the set: the pad, the pads it lists, and the pads that list it. One level only, each pad once. A ref that does not resolve prints a warning and is skipped.
 - The viewer gives each pad its own sidebar section, with that pad's groups, `layout` order and folding. A markdown link to a file registered in another pad of the set opens it there.
 - `scratch import` does not restore `related`; add it again after an import.
