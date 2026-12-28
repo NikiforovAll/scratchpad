@@ -607,9 +607,6 @@ export async function renderHtml(
   // The raw .excalidraw scene JSON (`source`) rides along in exports too: the
   // page can't edit it, but `scratch import` needs it to restore the file.
   const data = payloadJson(view, rootLabel);
-  // Static kit (tokens + classes + #arrow marker) baked into every ![](file.html)
-  // embed's iframe; same <-escape as the data island so it's inline-script-safe.
-  const kitJson = JSON.stringify({ css: KIT_CSS, defs: KIT_SVG_DEFS }).replace(/</g, "\\u003c");
   const titleName = view.length === 1 ? view[0]!.name : rootLabel;
   // Suggested filename for in-viewer save — the same slug `scratch export` writes.
   const exportName = exportFileSlug(view.length === 1 ? view[0]!.name : null, rootLabel);
@@ -765,7 +762,7 @@ export async function renderHtml(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>scratch · ${escapeHtml(titleName)}</title>
-${vendorCss}<style>${THEME_CSS}</style>
+${vendorCss}<style>${PAGE_CSS}</style>
 </head>
 <body>
 <div class="app">
@@ -854,7 +851,7 @@ ${vendorCss}<style>${THEME_CSS}</style>
 ${DATA_ISLAND_OPEN}${data}</script>
 <script id="settings" type="application/json">${settingsJson}</script>
 <script id="themes" type="application/json">${THEMES_JSON}</script>
-<script id="kit" type="application/json">${kitJson}</script>
+<script id="kit" type="application/json">${KIT_JSON}</script>
 ${vendor}<script>${CLIENT_JS}</script>
 </body>
 </html>`;
@@ -1134,6 +1131,11 @@ window.__vendorReady = (function () {
   }, Promise.resolve());
 })();
 `;
+
+// Comments stay in this file and out of every page. Only whole-line ones: a "//" later in
+// a line can be part of a string or a URL.
+const stripLineComments = (js: string) => js.replace(/^[ \t]*\/\/.*\n/gm, "");
+const stripCssComments = (css: string) => css.replace(/\s*\/\*[\s\S]*?\*\//g, "");
 
 // Comment-anchor matcher. Split out of CLIENT_JS because it has to run in TWO
 // documents: the host page (markdown previews) and, for a standalone .html
@@ -1428,7 +1430,7 @@ function followTheme(html, tokens) {
 // and resize scripts already use. Only the frame's own document is touched: the
 // author's FILE is never rewritten, marks live in the DOM for the session.
 // The matcher arrives as source text so the host and the frame share one copy.
-const CMT_MATCH_SRC = ${JSON.stringify(CMT_MATCH_JS)};
+const CMT_MATCH_SRC = ${JSON.stringify(stripLineComments(CMT_MATCH_JS))};
 // currentColor at 22% so the highlight reads on whatever the author's background
 // is — we cannot know their palette, and must not repaint their page to find out.
 const CMT_FRAME_CSS = '<style>.cmt-hl{background:color-mix(in srgb, currentColor 22%, transparent);border-bottom:2px solid color-mix(in srgb, currentColor 55%, transparent);cursor:pointer}</style>';
@@ -5448,4 +5450,8 @@ if (window.__vendorReady) {
 }
 `;
 
-const CLIENT_JS = CLIENT_HEAD_JS + MD_JS + CLIENT_TAIL_JS;
+const CLIENT_JS = stripLineComments(CLIENT_HEAD_JS + MD_JS + CLIENT_TAIL_JS);
+const PAGE_CSS = stripCssComments(THEME_CSS);
+// Static kit (tokens + classes + #arrow marker) baked into every ![](file.html)
+// embed's iframe; same <-escape as the data island so it's inline-script-safe.
+const KIT_JSON = JSON.stringify({ css: stripCssComments(KIT_CSS), defs: KIT_SVG_DEFS }).replace(/</g, "\\u003c");
