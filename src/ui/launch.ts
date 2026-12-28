@@ -398,7 +398,8 @@ function prepareWindowsHost(io: IO, install: boolean): boolean {
   return true;
 }
 
-async function tryGlimpse(
+/** Resolves false when no page could be shown, so the caller falls back to the browser. */
+export async function tryGlimpse(
   html: string,
   title: string,
   io: IO,
@@ -496,15 +497,22 @@ async function tryGlimpse(
   // present exactly once — otherwise each setHTML/loadFile retriggers ready →
   // present → an infinite reload loop.
   let presented = false;
-  win.on("ready", () => {
-    if (presented) return;
-    presented = true;
-    void present(html);
-  });
+  // glimpse reports a crash of its host as a plain close, so a close counts as an exit
+  // only once the page is up (its first message, or its own 'ready') or on the quit key.
+  let closeIsExit = false;
 
   return new Promise<boolean>((resolve) => {
     let settled = false;
+    win.on("ready", () => {
+      if (presented) {
+        closeIsExit = true;
+        return;
+      }
+      presented = true;
+      present(html).catch((e) => fail((e as Error).message));
+    });
     const stopKeys = watchQuitKey(() => {
+      closeIsExit = true;
       try {
         win.close(); // graceful: host disposes WebView2, then 'closed' fires below
       } catch {}
@@ -525,6 +533,7 @@ async function tryGlimpse(
       else win.send(`window.__scratchReload(${s.payloadJson}${quiet ? ", true" : ""})`);
     };
     win.on("message", async (d: any) => {
+      closeIsExit = true;
       if (d && d.__scratch_settings) {
         await persistViewerSettings(d.__scratch_settings, io);
         return;
@@ -635,24 +644,26 @@ async function tryGlimpse(
         })
       : null;
 
-    win.on("error", (e: Error) => {
-      if (!settled) {
-        settled = true;
-        stopKeys();
-        watcher?.close();
-        cleanupTmp();
-        note(io, `native window failed (${e.message.split("\n")[0]}); using browser.`);
-        resolve(false);
-      }
-    });
+    const settle = (shown: boolean) => {
+      settled = true;
+      stopKeys();
+      watcher?.close();
+      cleanupTmp();
+      resolve(shown);
+    };
+    const fail = (why: string) => {
+      if (settled) return;
+      note(io, `native window failed (${why.split("\n")[0]}); using browser.`);
+      settle(false);
+      try {
+        win.close();
+      } catch {}
+    };
+    win.on("error", (e: Error) => fail(e.message));
     win.on("closed", () => {
-      if (!settled) {
-        settled = true;
-        stopKeys();
-        watcher?.close();
-        cleanupTmp();
-        resolve(true);
-      }
+      if (settled) return;
+      if (closeIsExit) settle(true);
+      else fail("it closed before the page loaded");
     });
   });
 }
