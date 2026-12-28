@@ -3063,6 +3063,57 @@ test("clicking a mark asks the host to open the popover for that comment", () =>
     expect(click.cid).toBe("c-4");
   }));
 
+const THEMED_PAGE =
+  "<style>:root{color-scheme:light dark} :where(:root){--color-bg:#fff;--color-text:#222;--color-accent:red}</style><p>x</p>";
+const frameStyle = () => {
+  const frame = document.querySelector("iframe.htmlframe")!;
+  return { rule: /!important\}html\{([^}]*)\}/.exec(frame.getAttribute("srcdoc")!)?.[1], back: frame.getAttribute("style") };
+};
+
+test("an HTML page that names the color tokens gets them from the viewer's theme", async () => {
+  await boot(await renderHtmlPad("Tok", THEMED_PAGE));
+  try {
+    const before = frameStyle().rule;
+    (globalThis as any).eval("setThemeMode(resolvedMode() === 'dark' ? 'light' : 'dark')");
+    const v = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    expect(v("--surface")).toMatch(/^#/);
+    expect(frameStyle()).toEqual({
+      rule: `--color-bg:${v("--surface")};--color-text:${v("--ink-1")};--color-accent:${v("--accent-text")}`,
+      back: "background:var(--surface)",
+    });
+    expect(frameStyle().rule).not.toBe(before);
+  } finally {
+    await teardown();
+  }
+});
+
+test.each([
+  ["sets them on :root", THEMED_PAGE + "<style>:root{--color-bg:pink;--color-text:navy;--color-accent:teal}</style>", ""],
+  ["sets them on html in a layer", THEMED_PAGE + "<style>@layer a{html, body{--color-bg:pink;--color-text:navy;--color-accent:teal}}</style>", ""],
+  ["names none of them", "<style>:root{color-scheme:light dark}</style><p>x</p>", ""],
+  ["follows one mode only", THEMED_PAGE.replace("light dark", "light"), undefined],
+])("an HTML page that %s keeps its own colors", async (_, page, rule) => {
+  await boot(await renderHtmlPad("Own", page));
+  try {
+    expect(frameStyle()).toEqual({ rule, back: null });
+  } finally {
+    await teardown();
+  }
+});
+
+test("an export keeps an HTML page's own colors", async () => {
+  const live = await renderHtmlPad("Exp", THEMED_PAGE);
+  const dir = join(root, "exp");
+  const html = await renderHtml(await buildView([{ dir, manifest: await readManifest(dir) } as Pad]), "Exp", undefined, { exportMode: true });
+  expect(live).not.toBe(html);
+  await boot(html);
+  try {
+    expect(frameStyle()).toEqual({ rule: "", back: null });
+  } finally {
+    await teardown();
+  }
+});
+
 async function linkRelay(): Promise<string> {
   const html = await renderHtmlPad("H", "<body><p>x</p></body>");
   const from = html.indexOf("const LINK_RELAY =");

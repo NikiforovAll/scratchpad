@@ -1384,11 +1384,36 @@ const FRAME_SCROLLBAR = '<style>html{scrollbar-width:thin;scrollbar-color:rgba(1
 // with no scheme handling is left as is (see FRAME_SCROLLBAR on why not to force it).
 const SCHEME_Q = /\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi;
 const SCHEME_OPT_IN = /prefers-color-scheme|light-dark\(|color-scheme\s*:\s*(light\s+dark|dark\s+light)/i;
-function followTheme(html, dark) {
+// Color tokens such a page takes from the viewer. No info color, chart palette or font:
+// the page's own defaults stay for those.
+const FRAME_TOKENS = {
+  '--color-bg': '--surface', '--color-bg-subtle': '--field', '--color-text': '--ink-1', '--color-text-muted': '--ink-3',
+  '--color-border': '--border', '--color-accent': '--accent-text', '--color-success': '--ok', '--color-warning': '--warn', '--color-danger': '--danger',
+};
+const ROOT_RULE = /(?:^|[^(\w-])(?::root|html)[\s\w,:.*-]{0,200}\{([^{}]*)/g;
+// Set on html: that beats a page's :where(:root) defaults and loses to its :root rule. A
+// token the page sets on its root is left out too, because a rule inside @layer would lose.
+function frameTokens(html) {
+  if (EXPORT_MODE || !html.includes('--color-') || !SCHEME_OPT_IN.test(html)) return {};
+  const own = Array.from(html.matchAll(ROOT_RULE), (m) => m[1]).join(';');
+  const cs = getComputedStyle(document.documentElement);
+  return Object.fromEntries(Object.keys(FRAME_TOKENS)
+    .filter((t) => new RegExp(t + '(?![\\w-])').test(html) && !new RegExp(t + '\\s*:').test(own))
+    .map((t) => [t, cs.getPropertyValue(FRAME_TOKENS[t]).trim()]));
+}
+// frameDoc builds the frame's document around the page. The frame element's own background
+// shows in the scroll gutter and while the page loads.
+function htmlFrame(html, frameDoc, attrs) {
+  const tokens = frameTokens(html);
+  return '<iframe class="htmlframe"' + ('--color-bg' in tokens ? ' style="background:var(--surface)"' : '')
+    + ' sandbox="allow-scripts"' + (attrs || '') + ' srcdoc="' + esc(frameDoc(followTheme(html, tokens))) + '"></iframe>';
+}
+function followTheme(html, tokens) {
   if (!SCHEME_OPT_IN.test(html)) return html;
+  const dark = resolvedMode() === 'dark';
   const on = '(min-width:0)', off = '(not (min-width:0))';
   const pins = dark ? { dark: on, light: off } : { dark: off, light: on };
-  return '<style>:root{color-scheme:' + (dark ? 'dark' : 'light') + '!important}</style>'
+  return '<style>:root{color-scheme:' + (dark ? 'dark' : 'light') + '!important}html{' + Object.entries(tokens).map((t) => t.join(':')).join(';') + '}</style>'
     + '<' + 'script>(function(){var m=window.matchMedia.bind(window),P=' + JSON.stringify(pins) + ';'
     + 'window.matchMedia=function(q){return m(String(q).replace(' + SCHEME_Q + ',function(_,v){return P[v.toLowerCase()];}));};})();<' + '/script>'
     + html.replace(SCHEME_Q, (_, v) => pins[v.toLowerCase()]);
@@ -1465,7 +1490,7 @@ const CMT_FRAME_BODY = CMT_MATCH_SRC + ';(function(){' +
   'post({__scratchCmtReady:1});' +
 '})();';
 const CMT_FRAME_SCRIPT = CMT_FRAME_CSS + '<' + 'script>' + CMT_FRAME_BODY + '<' + '/script>';
-function htmlFrameDoc(fragment) {
+function htmlFrameDoc(page) {
   // Force color-scheme to the RESOLVED viewer theme (not the OS) so the kit's
   // light-dark() tokens track the toggle.
   const dark = resolvedMode() === 'dark';
@@ -1475,7 +1500,7 @@ function htmlFrameDoc(fragment) {
   return '<style>:root{color-scheme:' + (dark ? 'dark' : 'light') + '}' + KIT.css + '</style>'
     + FIT_CSS
     + KIT.defs
-    + followTheme(fragment, dark)
+    + page
     + FRAME_SCRIPT;
 }
 
@@ -1483,8 +1508,8 @@ function htmlFrameDoc(fragment) {
 
 // Split out of the client script because `scratch lint` evaluates it too (see
 // src/lint.ts), so a link or heading resolves the same way in both. Must not touch
-// the DOM. A caller has to declare `currentRef`, and also `htmlFrameDoc` and
-// `EMBED_CHIP` if it passes a file with embedded `.html` assets.
+// the DOM. A caller has to declare `currentRef`, and also `htmlFrame`, `htmlFrameDoc`
+// and `EMBED_CHIP` if it passes a file with embedded `.html` assets.
 export const MD_JS = String.raw`
 const esc = (s) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // A pad path stripped to its basename without extension — how a wikilink [[name]]
@@ -1566,8 +1591,7 @@ function mdInline(s) {
     // Wrapped so the expand-to-full-window chip has a positioning context; the
     // chip is wired in enhance (the html here is a string, not live nodes yet).
     if (/\.html?$/i.test(src) && a && a[src] != null)
-      return hold('<span class="htmlembed"><iframe class="htmlframe" data-src="' + esc(src) + '" sandbox="allow-scripts" srcdoc="' +
-        esc(htmlFrameDoc(a[src])) + '" title="' + alt + '"></iframe>' +
+      return hold('<span class="htmlembed">' + htmlFrame(a[src], htmlFrameDoc, ' data-src="' + esc(src) + '" title="' + alt + '"') +
         EMBED_CHIP + '</span>');
     // Eager (not lazy): this is a local, self-contained viewer, so lazy buys
     // almost nothing — and a lazy image that loads mid-scroll reflows the doc and
@@ -2902,7 +2926,7 @@ function renderPreview(pad, f, nav) {
     ? codePre(' class="language-html"', esc(f.content))
     // Sandboxed with allow-scripts so interactive author pages run their own JS;
     // opaque-origin iframe still blocks host/parent access. srcdoc is attr-escaped.
-    : '<iframe class="htmlframe" sandbox="allow-scripts" srcdoc="' + esc(FRAME_SCROLLBAR + followTheme(f.content, resolvedMode() === 'dark') + frameScript(false, nav && nav.anchor) + CMT_FRAME_SCRIPT) + '"></iframe>';
+    : htmlFrame(f.content, (page) => FRAME_SCROLLBAR + page + frameScript(false, nav && nav.anchor) + CMT_FRAME_SCRIPT);
   else if ((f.kind === 'code' || f.kind === 'text') && f.content != null) {
     const cls = f.lang ? ' class="language-' + esc(normLang(f.lang)) + '"' : '';
     bodyHtml = codePre(cls, esc(f.content));

@@ -58,6 +58,25 @@ affordances inside a diagram that expect to reach you; they can't.
 from the folder of the HTML file that holds the link. `#id` scrolls inside the page.
 `https:` and `mailto:` open outside.
 
+## Follow the viewer's color theme
+
+The viewer sets these on the root of a page that names them and follows light and
+dark (`color-scheme: light dark`, `light-dark()` or `prefers-color-scheme`):
+`--color-bg`, `--color-bg-subtle`, `--color-text`, `--color-text-muted`,
+`--color-border`, `--color-accent`, `--color-success`, `--color-warning`,
+`--color-danger`. This works in an embed and in a page of its own.
+
+Put your defaults in `:where(:root)`, so the viewer's colors win:
+
+```css
+:root { color-scheme: light dark; }
+:where(:root) { --color-bg: light-dark(#fff, #16181c); --color-text: light-dark(#222, #eee); }
+body { background: var(--color-bg); color: var(--color-text); }
+```
+
+A token declared on plain `:root` or `html` keeps your value. An export shows your
+defaults.
+
 ## Built-in kit — reach for it before writing CSS
 
 Every embed gets a kit baked in (no network, survives export). Bare `button`,
