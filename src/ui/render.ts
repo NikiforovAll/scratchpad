@@ -1143,7 +1143,7 @@ const stripCssComments = (css: string) => css.replace(/\s*\/\*[\s\S]*?\*\//g, ""
 // cannot reach the text at all. CLIENT_JS interpolates this to define the
 // functions; CMT_FRAME_SCRIPT ships the same source into the frame as a string,
 // so the two documents can never drift into resolving different occurrences.
-const CMT_MATCH_JS = String.raw`
+const CMT_MATCH_JS = stripLineComments(String.raw`
 // All text nodes under root, excluding SVG (mermaid output) subtrees — anchoring
 // inside a diagram is too brittle, so those comments render as orphaned instead.
 // script/style source is skipped for a different reason: it is not displayed, so a
@@ -1247,7 +1247,7 @@ function cmtAnchorFromRange(container, range) {
   } catch (_) {}
   return { quote, prefix, suffix };
 }
-`;
+`);
 
 // Client-side: tree nav, preview switching, minimal markdown renderer, raw/
 // rendered toggle, syntax highlighting (if hljs present), mermaid (if present),
@@ -1430,7 +1430,7 @@ function followTheme(html, tokens) {
 // and resize scripts already use. Only the frame's own document is touched: the
 // author's FILE is never rewritten, marks live in the DOM for the session.
 // The matcher arrives as source text so the host and the frame share one copy.
-const CMT_MATCH_SRC = ${JSON.stringify(stripLineComments(CMT_MATCH_JS))};
+const CMT_MATCH_SRC = ${JSON.stringify(CMT_MATCH_JS)};
 // currentColor at 22% so the highlight reads on whatever the author's background
 // is — we cannot know their palette, and must not repaint their page to find out.
 const CMT_FRAME_CSS = '<style>.cmt-hl{background:color-mix(in srgb, currentColor 22%, transparent);border-bottom:2px solid color-mix(in srgb, currentColor 55%, transparent);cursor:pointer}</style>';
