@@ -43,6 +43,8 @@ Toggle visibility with `c`; `Ctrl+Alt+C` copies a file's comments as JSON.
 
 Press `?` in the viewer for the full keyboard shortcut list (navigation, vim-style scrolling, zoom, toggles).
 
+A page that frames the viewer gets `{__scratchEsc: 1}` by `postMessage` when Esc had nothing to close, so it can take the focus back.
+
 ## Native window vs. browser
 
 Transport is [glimpse](https://github.com/HazAT/glimpse) for a native window. If its per-OS backend is unavailable, it falls back to serving the same HTML over a local server. The browser viewer prints its URL and does not open a browser: open the link yourself, or let the agent open or embed it.

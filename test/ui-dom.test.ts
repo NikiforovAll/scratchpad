@@ -1763,6 +1763,64 @@ test("inside the WebView2 host, settings changes post __scratch_settings", async
   }
 });
 
+test("Esc tells the framing page only when the viewer had nothing to close", async () => {
+  const html = await renderPad();
+  const posted: any[] = [];
+  const parent = { postMessage: (m: any) => posted.push(m) };
+  await boot(html, undefined, (w) => {
+    Object.defineProperty(w.window, "parent", { value: parent, configurable: true });
+  });
+  const key = (k: string) => document.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+  const said = () => posted.filter((m) => m.__scratchEsc === 1).length;
+  try {
+    key("?");
+    expect((document.getElementById("helpModal") as any).style.display).not.toBe("none");
+    key("Escape");
+    expect((document.getElementById("helpModal") as any).style.display).toBe("none");
+    expect(said()).toBe(0);
+    key("Escape");
+    expect(said()).toBe(1);
+  } finally {
+    await teardown();
+  }
+});
+
+test("Esc posts nothing when no page frames the viewer", async () => {
+  const posted: any[] = [];
+  await boot(await renderPad());
+  window.addEventListener("message", (e: any) => posted.push(e.data));
+  try {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(posted.filter((m) => m?.__scratchEsc)).toEqual([]);
+  } finally {
+    await teardown();
+  }
+});
+
+test("an HTML page keeps the keys it handles and sends the rest to the viewer", async () => {
+  const html = await renderPad();
+  const from = html.indexOf("const KEY_RELAY = ");
+  const relay = new Function(html.slice(from, html.indexOf("\n", from)) + "; return KEY_RELAY;")() as string;
+  GlobalRegistrator.register();
+  try {
+    const posts = runFrame(relay, '<input id="field"><p id="own">x</p>');
+    document.getElementById("own")!.addEventListener("keydown", (e) => e.preventDefault());
+    const sent = (init: any, target: any = document.body) => {
+      posts.length = 0;
+      target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+      return posts.length ? posts[0] : null;
+    };
+    expect(sent({ key: "ArrowDown" })).toMatchObject({ key: "ArrowDown" });
+    expect(sent({ key: "[", code: "BracketLeft" })).toMatchObject({ key: "[", code: "BracketLeft", used: false });
+    expect(sent({ key: "[" }, document.getElementById("own"))).toBeNull();
+    expect(sent({ key: "Escape" }, document.getElementById("own"))).toMatchObject({ key: "Escape", used: true });
+    expect(sent({ key: "[" }, document.getElementById("field"))).toBeNull();
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+});
+
 test("a framing page's theme applies to this page only and is never saved", async () => {
   const html = await renderPad();
   const posted: any[] = [];
@@ -2638,6 +2696,25 @@ test("a comment box opens with the cursor already in its textarea", async () => 
     // Regression: the popover used to be built while still detached, so focus() was a
     // silent no-op and every comment cost an extra click before you could type.
     expect(document.activeElement).toBe(document.querySelector(".cmt-pop textarea"));
+  } finally {
+    await teardown();
+  }
+});
+
+test("Esc closes the comment edit box only while its text is unchanged", async () => {
+  await boot(await renderPadWithComments([cmt()]));
+  try {
+    const escAfter = (edit: (ta: any) => void) => {
+      (document.querySelector(".cmt-hl") as any).click();
+      (Array.from(document.querySelectorAll(".cmt-pop .pbtn")).find((b) => b.textContent === "edit") as any).click();
+      const ta = document.querySelector(".cmt-pop textarea") as any;
+      edit(ta);
+      ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return document.querySelector(".cmt-pop") ? "open" : "closed";
+    };
+    expect(escAfter(() => {})).toBe("closed");
+    expect(escAfter((ta) => (ta.value = ""))).toBe("open");
+    expect(escAfter((ta) => (ta.value += " more"))).toBe("open");
   } finally {
     await teardown();
   }

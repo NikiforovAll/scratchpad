@@ -1291,12 +1291,13 @@ const KIT = (function () {
 // Static frame script: posts content height up (ResizeObserver) so the parent can
 // size the frame, and forwards keystrokes up so the host's shortcuts (t/s/?/…) still
 // fire when focus is inside the frame (an iframe otherwise swallows them; keys typed
-// into the frame's own inputs are left alone). Fully static — built once, not per
+// into the frame's own inputs are left alone). A key the page handled stays there, except
+// Esc, which must always leave full window. Fully static — built once, not per
 // embed. srcdoc auto-wraps content in a document, so no doctype/html/head/body
 // scaffolding. The script tags are built as '<' + 'script>' so no literal script-tag
 // (least of all a closing one) appears in this source — this whole block is itself
 // emitted inside the host page's own script element, where a closing tag would end it.
-const KEY_RELAY = 'addEventListener("keydown",function(e){var x=e.target;if(x&&(x.tagName==="INPUT"||x.tagName==="TEXTAREA"||x.isContentEditable))return;parent.postMessage({__scratchKey:1,key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,altKey:e.altKey,shiftKey:e.shiftKey},"*");});';
+const KEY_RELAY = 'addEventListener("keydown",function(e){var x=e.target;if(x&&(x.tagName==="INPUT"||x.tagName==="TEXTAREA"||x.isContentEditable))return;if(e.defaultPrevented&&e.key!=="Escape")return;parent.postMessage({__scratchKey:1,key:e.key,code:e.code,used:e.defaultPrevented,ctrlKey:e.ctrlKey,metaKey:e.metaKey,altKey:e.altKey,shiftKey:e.shiftKey},"*");});';
 const LINK_RELAY = 'function H(id){var t=id&&(document.getElementById(id)||document.getElementsByName(id)[0]);'
   + 'if(t)t.scrollIntoView();else if(!id||id==="top")scrollTo(0,0);}'
   + 'function L(e){if(e.defaultPrevented||e.button>1)return;'
@@ -1366,9 +1367,12 @@ const FIT_CSS = '<style id="__scratchFit">html,body{min-height:0!important;heigh
 // until the reader scrolls.
 const frameScript = (observe, anchor) => '<' + 'script>(function(){' + FRAME_ZOOM
   + (observe ? 'document.documentElement.style.overflowY="hidden";var o=new ResizeObserver(P);o.observe(document.documentElement);if(document.body)o.observe(document.body);' : '')
-  + 'addEventListener("load",P);P();' + KEY_RELAY + LINK_RELAY
+  + 'addEventListener("load",P);P();' + KEY_RELAY + LINK_RELAY + (observe ? '' : FRAME_SCROLL)
   + (anchor ? 'var A=' + JSON.stringify(anchor).replace(/</g, '\\u003c') + ',S=scrollY,G=function(){if(scrollY===S){H(A);S=scrollY;}};G();addEventListener("load",G);addEventListener("resize",G);' : '')
   + '})();' + '<' + '/script>';
+// A render replaces the frame, and the host cannot read its scroll, so the frame reports it.
+const FRAME_SCROLL = 'var T;addEventListener("scroll",function(){clearTimeout(T);T=setTimeout(function(){parent.postMessage({__scratchScroll:1,y:scrollY},"*");},150);},{passive:true});'
+  + 'addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.__scratchScrollTo===1)scrollTo(0,d.y);});';
 const FRAME_SCRIPT = frameScript(true);
 // Prepended, so an author's own scrollbar rule wins — a default, not an override (the
 // properties inherit, so this reaches their inner scrollers too). Theme-neutral gray
@@ -2128,10 +2132,12 @@ function armHtmlFrames() {
       // Remember which frame the key came out of: the synthetic event below can't
       // carry e.source, and 'f' needs to know WHICH embed to expand.
       keySource = e.source;
-      document.dispatchEvent(new KeyboardEvent('keydown', {
-        key: e.data.key, ctrlKey: e.data.ctrlKey, metaKey: e.data.metaKey,
+      const key = new KeyboardEvent('keydown', {
+        key: e.data.key, code: e.data.code || '', ctrlKey: e.data.ctrlKey, metaKey: e.data.metaKey,
         altKey: e.data.altKey, shiftKey: e.data.shiftKey, bubbles: true,
-      }));
+      });
+      key.usedByPage = e.data.used;
+      document.dispatchEvent(key);
       return;
     }
     // Comment traffic out of a standalone .html preview frame. Rects arrive in the
@@ -2143,6 +2149,11 @@ function armHtmlFrames() {
     if (e.data.__scratchCmtClick === 1) {
       const c = findComment(e.data.cid);
       if (c && commentsVisible) cmtViewPop(c, cmtRectFromFrame(e.source, e.data));
+      return;
+    }
+    if (e.data.__scratchScroll === 1) {
+      const page = previewFrame();
+      if (page && page.contentWindow === e.source) scrollMem[current] = e.data.y;
       return;
     }
     if (e.data.__scratchCmtScroll === 1) { closeCmtPop(); hideCmtAdd(); return; }
@@ -2228,6 +2239,20 @@ const EMBED_SEL = 'iframe.htmlframe, .mermaid svg, img.mdimg';
 // Both embed kinds get the SAME chip: the md path emits it as markup, mermaid injects
 // it after run() settles. Authored once so relabeling stays one edit.
 const EMBED_CHIP = '<button class="embed-full" title="Full window (f)">⛶</button>';
+// Hosted, that page gets the keys, so PgUp, PgDn and Space scroll it.
+function focusPreview() {
+  const page = HOSTED && previewFrame();
+  // Chrome drops the focus of a frame that still loads; its load event asks again.
+  if (page && !page.dataset.loaded) return;
+  // Not page.focus(): Chrome then gives the viewer the focus again when the host takes it.
+  if (page) page.contentWindow.focus();
+  else previewEl.focus({ preventScroll: true });
+}
+// Focus outside the viewer, or in one of its fields or dialogs, stays there.
+function claimPreviewFocus() {
+  const a = document.activeElement;
+  if (document.hasFocus() && (!a || a === document.body || a.id === 'preview' || a === previewFrame())) focusPreview();
+}
 function frameByWindow(w) {
   if (!w) return null;
   return [...document.querySelectorAll('iframe.htmlframe')].find(f => f.contentWindow === w) || null;
@@ -2275,8 +2300,7 @@ function exitFocus() {
   document.documentElement.removeAttribute('data-focus');
   applyZoom();   // restores the reader zoom
   keySource = null;
-  const p = document.getElementById('preview');
-  if (p) p.focus({ preventScroll: true });
+  focusPreview();
 }
 // --- Embed scale ('+' / '-' / '0') ---------------------------------------------
 // An embed wider than its box used to show only its left third with nothing in the UI
@@ -2846,7 +2870,11 @@ const PICONS = Object.fromEntries(Object.entries({
 function renderPreview(pad, f, nav) {
   // Remember the outgoing file's scroll so returning to it lands where you left
   // off (session-only — not persisted across launches).
-  if (current && previewEl) scrollMem[current] = previewEl.scrollTop;
+  if (current && previewEl && !previewFrame()) scrollMem[current] = previewEl.scrollTop;
+  // A hosted viewer without focus takes none.
+  const takeFocus = !HOSTED || document.hasFocus();
+  // Chrome leaves the window without focus when a focused frame is removed.
+  if (HOSTED && takeFocus && document.activeElement?.matches('iframe.htmlframe')) previewEl.focus({ preventScroll: true });
   // A render replaces the frames, so a focused one is about to become a detached
   // node — drop out first rather than leave the chrome hidden with nothing over it.
   exitFocus();
@@ -2955,7 +2983,14 @@ function renderPreview(pad, f, nav) {
   // so keyboard scrolling and a browser Vimium need it focused to act on it — they
   // target the focused/document element, not an arbitrary inner overflow box.
   // preventScroll so this never fights the reload scroll-position restore.
-  preview.focus({ preventScroll: true });
+  const page = previewFrame();
+  if (page) page.addEventListener('load', () => {
+    if (scrollMem[current]) page.contentWindow.postMessage({ __scratchScrollTo: 1, y: scrollMem[current] }, '*');
+    page.dataset.loaded = '1';
+    if (HOSTED) claimPreviewFocus();
+  });
+  if (nav && (nav.top || (page && nav.anchor))) scrollMem[current] = 0;
+  if (takeFocus) preview.focus({ preventScroll: true });
 
   if (canFull) {
     document.getElementById('vFull').addEventListener('click', () => {
@@ -3012,7 +3047,7 @@ function renderPreview(pad, f, nav) {
   }
   // A plain link forces the top (nav.top); left-nav / history / re-renders resume
   // where the file was last left (0 the first time it's opened).
-  const wantScroll = nav && nav.top ? 0 : (scrollMem[current] || 0);
+  const wantScroll = scrollMem[current] || 0;
   if (previewEl) {
     previewEl.scrollTop = wantScroll;
     // Highlighting / images / async content can shift heights right after render
@@ -3448,6 +3483,7 @@ const SETTINGS = (function () {
 // controls hide while it is set. The palette roles are the hub's color theme roles.
 const HOST_VARS = { ember: '--ember', emberGlow: '--ember-glow', emberDim: '--ember-dim', field: '--field', surface: '--surface', elevated: '--elevated', hover: '--hover', border: '--border', ink1: '--ink-1', ink2: '--ink-2', ink3: '--ink-3', inkMuted: '--ink-muted' };
 const HOST_COLOR = /^(#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(rgba?|hsla?|oklch)\([0-9a-z.,%+\/\s-]*\))$/i;
+const HOSTED = window.parent !== window;
 let hostTheme = null;
 function hostThemeFrom(d) {
   if (!d || (d.mode !== 'dark' && d.mode !== 'light')) return null;
@@ -3460,7 +3496,9 @@ function setHostTheme(t) {
   hostTheme = t;
   document.documentElement.setAttribute('data-host-theme', '');
 }
-if (window.parent !== window) {
+if (HOSTED) {
+  // Deferred: the host's focus call still runs when the event fires, and its end takes the focus back.
+  addEventListener('focus', () => setTimeout(claimPreviewFocus));
   try {
     const q = new URLSearchParams(location.search);
     setHostTheme(hostThemeFrom({ mode: q.get('hostMode'), colorTheme: q.get('hostTheme') }));
@@ -3973,8 +4011,9 @@ function renderPicker() {
   pickerSelect(0);
 }
 function showPicker(v) {
+  const hadFocus = document.activeElement === pickerInput;
   pickerModal.style.display = v ? 'flex' : 'none';
-  if (!v) return;
+  if (!v) { if (hadFocus) focusPreview(); return; }
   pickerInput.value = '';
   renderPicker();
   pickerInput.focus();
@@ -4368,7 +4407,10 @@ document.addEventListener('keydown', (e) => {
     else if (settingsModal.style.display !== 'none') showSettings(false);
     else if (helpModal.style.display !== 'none') showHelp(false);
     else if (pickerOpen()) showPicker(false);
+    else if (cmtPopEl) closeCmtPop();
     else if (SETTINGS.tocVisible) setTocVisible(false);
+    // Nothing to close: the page that frames the viewer can take the focus back.
+    else if (HOSTED && !e.usedByPage) window.parent.postMessage({ __scratchEsc: 1 }, '*');
     return;
   }
   if (e.key === 'P') { e.preventDefault(); showPicker(true); return; }
@@ -4892,9 +4934,15 @@ if (EXPORT_MODE) window.addEventListener('beforeunload', (e) => {
 
 // --- popover (one at a time; view / edit / new / orphan-list modes) ---
 let cmtPopEl = null;
-function closeCmtPop() { if (cmtPopEl) { cmtPopEl.remove(); cmtPopEl = null; } }
+function closeCmtPop({ keepFocus = false } = {}) {
+  if (!cmtPopEl) return;
+  const hadFocus = cmtPopEl.contains(document.activeElement);
+  cmtPopEl.remove();
+  cmtPopEl = null;
+  if (hadFocus && !keepFocus) focusPreview();
+}
 function openCmtPop(rect, build) {
-  closeCmtPop();
+  closeCmtPop({ keepFocus: true });
   const el = document.createElement('div');
   el.className = 'cmt-pop';
   build(el);
@@ -4942,11 +4990,13 @@ function cmtViewPop(c, rect) {
 function cmtCtrlEnter(ta, submit) {
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(); }
+    // An edited text stays; cancel or save says what to do with it.
+    else if (e.key === 'Escape' && ta.value === ta.defaultValue) closeCmtPop();
   });
 }
 function cmtEditPop(c, rect) {
   openCmtPop(rect, (el) => {
-    const ta = document.createElement('textarea'); ta.value = c.body; el.appendChild(ta);
+    const ta = document.createElement('textarea'); ta.defaultValue = ta.value = c.body; el.appendChild(ta);
     const act = document.createElement('div'); act.className = 'cmt-actions';
     act.appendChild(cmtBtn('cancel', () => cmtViewPop(c, rect)));
     const save = () => {
@@ -5217,7 +5267,8 @@ function armCmtAdd(anchor, rect) {
 // That frame is its own document behind an opaque origin, so it captures, matches
 // and marks on its own (CMT_FRAME_SCRIPT) while the host keeps everything that
 // needs pad data: the add button, the popovers, the orphan bookkeeping.
-function previewFrame() { return previewEl.querySelector('iframe.htmlframe'); }
+// An .html file shown as its own page, never an embed in a note.
+function previewFrame() { return document.querySelector('#preview > .pbody.fill > iframe.htmlframe'); }
 // Frame rects are in the FRAME's viewport, which host zoom scales; the iframe's own
 // box is already in screen px. So scale the inner offsets, then add the box.
 function cmtRectFromFrame(w, d) {
