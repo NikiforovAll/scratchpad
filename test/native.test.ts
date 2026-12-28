@@ -41,11 +41,11 @@ afterAll(() => {
   else process.env.GLIMPSE_BINARY_PATH = hostPath;
 });
 
-async function openWindow(html = "<p>x</p>") {
+async function openWindow(html = "<p>x</p>", startTimeoutMs?: number) {
   const lines: string[] = [];
   const io = { out: (s: string) => lines.push(s), err: (s: string) => lines.push(s) } as IO;
   const open = new Promise<void>((r) => (opened = r));
-  const shown = tryGlimpse(html, "t", io, {} as Reloader, true, false, {} as any, false);
+  const shown = tryGlimpse(html, "t", io, {} as Reloader, true, false, {} as any, false, startTimeoutMs);
   await open;
   return { shown, said: () => lines.join("\n") };
 }
@@ -81,6 +81,23 @@ test("a window that reports an error falls back to the browser", async () => {
   expect(await shown).toBe(false);
   expect(win.closes).toBe(1);
   expect(said()).toContain("spawn failed");
+});
+
+test("a window that never starts falls back to the browser", async () => {
+  const { shown, said } = await openWindow("<p>x</p>", 10);
+  expect(await shown).toBe(false);
+  expect(said()).toContain("did not start");
+  expect(win.closes).toBe(1);
+});
+
+test("the start limit does not close a window that started", async () => {
+  const { shown } = await openWindow("<p>x</p>", 10);
+  win.emit("ready");
+  await Bun.sleep(30);
+  expect(win.closes).toBe(0);
+  win.emit("ready");
+  win.emit("closed");
+  expect(await shown).toBe(true);
 });
 
 test("a page that cannot be handed to the window falls back to the browser", async () => {

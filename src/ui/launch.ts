@@ -408,6 +408,7 @@ export async function tryGlimpse(
   install: boolean,
   persist: HostHandlers,
   autoReload: boolean,
+  startTimeoutMs = 20_000,
 ): Promise<boolean> {
   // glimpseui resolves its native host relative to its own module file. Inside a
   // `bun build --compile` standalone that module lives in the virtual `B:\~BUN\`
@@ -503,7 +504,10 @@ export async function tryGlimpse(
 
   return new Promise<boolean>((resolve) => {
     let settled = false;
+    // Bun reports no error, and no exit, for a host file that is not a program.
+    const startTimer = setTimeout(() => fail("it did not start"), startTimeoutMs);
     win.on("ready", () => {
+      clearTimeout(startTimer);
       if (presented) {
         closeIsExit = true;
         return;
@@ -646,6 +650,7 @@ export async function tryGlimpse(
 
     const settle = (shown: boolean) => {
       settled = true;
+      clearTimeout(startTimer);
       stopKeys();
       watcher?.close();
       cleanupTmp();
