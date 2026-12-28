@@ -1071,8 +1071,16 @@ test("![](file.html) transcludes a local html file as a sandboxed iframe; missin
     expect(frame.getAttribute("srcdoc")).toContain("<h1>page</h1>");
     expect(frame.getAttribute("srcdoc")).toContain("__scratchKey");
 
+    // The page scrolls inside its frame, so the scroll keys go there, in full window too.
+    const steps: any[] = [];
+    frame.contentWindow.postMessage = (m: any) => m.__scratchStep && steps.push([m.px, m.pages, m.ends]);
+    for (const key of ["j", "u", "G"]) document.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    expect(steps).toEqual([[60, 0, 0], [0, -0.5, 0], [0, 0, 1]]);
+
     (document.getElementById("vFull") as any).click();
     expect(frame.hasAttribute("data-focused")).toBe(true);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "j" }));
+    expect(steps.length).toBe(4);
     (document.getElementById("focusClose") as any).click();
     expect(document.documentElement.hasAttribute("data-focus")).toBe(false);
 

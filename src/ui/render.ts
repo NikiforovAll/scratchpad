@@ -1369,12 +1369,20 @@ const FIT_CSS = '<style id="__scratchFit">html,body{min-height:0!important;heigh
 // until the reader scrolls.
 const frameScript = (observe, anchor) => '<' + 'script>(function(){' + FRAME_ZOOM
   + (observe ? 'document.documentElement.style.overflowY="hidden";var o=new ResizeObserver(P);o.observe(document.documentElement);if(document.body)o.observe(document.body);' : '')
-  + 'addEventListener("load",P);P();' + KEY_RELAY + LINK_RELAY + (observe ? '' : FRAME_SCROLL)
+  + 'addEventListener("load",P);P();' + KEY_RELAY + LINK_RELAY + FRAME_STEP + (observe ? '' : FRAME_SCROLL)
   + (anchor ? 'var A=' + JSON.stringify(anchor).replace(/</g, '\\u003c') + ',S=scrollY,G=function(){if(scrollY===S){H(A);S=scrollY;}};G();addEventListener("load",G);addEventListener("resize",G);' : '')
   + '})();' + '<' + '/script>';
 // A render replaces the frame, and the host cannot read its scroll, so the frame reports it.
 const FRAME_SCROLL = 'var T;addEventListener("scroll",function(){clearTimeout(T);T=setTimeout(function(){parent.postMessage({__scratchScroll:1,y:scrollY},"*");},150);},{passive:true});'
   + 'addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.__scratchScrollTo===1)scrollTo(0,d.y);});';
+// The viewer's scroll keys, passed on by the host: they move the page, or the scroll box at the
+// center of a page that does not scroll itself.
+const FRAME_STEP = 'addEventListener("message",function(e){var d=e.data;if(e.source!==parent||!d||d.__scratchStep!==1)return;'
+  + 'var r=document.documentElement,b=document.scrollingElement||r,n=document.elementFromPoint(innerWidth/2,innerHeight/2);'
+  + 'var no=[r,document.body].some(function(x){return x&&/hidden|clip/.test(getComputedStyle(x).overflowY);});'
+  + 'if(no||b.scrollHeight<=b.clientHeight)for(;n&&n!==r&&n!==document.body;n=n.parentElement)'
+  + 'if(n.scrollHeight>n.clientHeight&&/auto|scroll/.test(getComputedStyle(n).overflowY)){b=n;break;}'
+  + 'b.scrollBy({top:d.px+d.pages*b.clientHeight+d.ends*b.scrollHeight,behavior:"instant"});});';
 const FRAME_SCRIPT = frameScript(true);
 // Prepended, so an author's own scrollbar rule wins — a default, not an override (the
 // properties inherit, so this reaches their inner scrollers too). Theme-neutral gray
@@ -2832,15 +2840,27 @@ function navRecord(key) {
     // Buffer entry: a same-document history slot below the first doc, so the
     // first "back" is absorbed here (we bounce forward) instead of reloading
     // the blank initial page cross-document.
-    try { history.replaceState({ scratchNav: '__buffer__' }, ''); } catch (_) {}
+    try { history.replaceState({ scratchNav: '__buffer__' }, '', location.href.split('#')[0]); } catch (_) {}
   }
   navStack = navStack.slice(0, navIdx + 1);
   navStack.push(key);
   navIdx = navStack.length - 1;
-  try { history.pushState({ scratchNav: navIdx }, ''); } catch (_) {}
+  try {
+    if (/^https?:$/.test(location.protocol)) {
+      // A hash, not pushState: Vimium keeps the first box it scrolled (the sidebar, when a short
+      // file has nothing to scroll) and picks again only after a hashchange.
+      navApplying = true;
+      location.hash = '/' + navIdx;
+      history.replaceState({ scratchNav: navIdx }, '');
+    } else history.pushState({ scratchNav: navIdx }, '');
+  } catch (_) {} finally { navApplying = false; }
 }
+// Vimium scrolls the element clicked last: a sidebar row, or text that a render has replaced.
+// Without this event it picks the largest scroll box, which is the preview.
+window.addEventListener('DOMActivate', (e) => e.stopPropagation(), true);
 
 window.addEventListener('popstate', (e) => {
+  if (navApplying) return;
   const v = e.state && e.state.scratchNav;
   if (v === '__buffer__' || v == null) {
     // At (or below) the buffer — bounce forward to the first doc so the blank
@@ -4397,6 +4417,7 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' || e.key === 'f') { e.preventDefault(); exitFocus(); return; }
     if (e.key === 'q' && closeWindow) { closeWindow(); return; }
     if (e.key === 't') { toggleTheme(); return; }
+    if (stepFrame(focusedFrame, e.key)) e.preventDefault();
     return;
   }
   if (e.key === 'f') { expandEmbed(); return; }
@@ -4432,6 +4453,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'c') { setCommentsVisible(!commentsVisible); return; }
   // vimium-style scrolling: j/k line steps, d/u half page. Instant (no smooth) —
   // smooth scrollBy queues badly under key auto-repeat. File nav stays on arrows.
+  if (stepFrame(previewFrame(), e.key)) { e.preventDefault(); return; }
   if (e.key === 'j' || e.key === 'k') {
     e.preventDefault(); previewEl.scrollBy(0, e.key === 'j' ? 60 : -60); return;
   }
@@ -5271,6 +5293,14 @@ function armCmtAdd(anchor, rect) {
 // needs pad data: the add button, the popovers, the orphan bookkeeping.
 // An .html file shown as its own page, never an embed in a note.
 function previewFrame() { return document.querySelector('#preview > .pbody.fill > iframe.htmlframe'); }
+const FRAME_STEPS = {
+  j: { px: 60 }, k: { px: -60 }, d: { pages: 0.5 }, u: { pages: -0.5 }, g: { ends: -1 }, G: { ends: 1 },
+};
+function stepFrame(frame, key) {
+  if (!frame || !Object.hasOwn(FRAME_STEPS, key)) return false;
+  frame.contentWindow.postMessage({ __scratchStep: 1, px: 0, pages: 0, ends: 0, ...FRAME_STEPS[key] }, '*');
+  return true;
+}
 // Frame rects are in the FRAME's viewport, which host zoom scales; the iframe's own
 // box is already in screen px. So scale the inner offsets, then add the box.
 function cmtRectFromFrame(w, d) {
