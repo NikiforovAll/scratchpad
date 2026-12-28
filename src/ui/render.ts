@@ -1144,6 +1144,18 @@ const stripCssComments = (css: string) => css.replace(/\s*\/\*[\s\S]*?\*\//g, ""
 // functions; CMT_FRAME_SCRIPT ships the same source into the frame as a string,
 // so the two documents can never drift into resolving different occurrences.
 const CMT_MATCH_JS = stripLineComments(String.raw`
+// Closing the browser's find bar selects the match with no mouse event. The page has no
+// focus while the bar is open, and the selection can arrive before or after focus returns.
+function onFoundSelection(offer) {
+  let focusedAt = -Infinity, pressed = false;
+  document.addEventListener('mousedown', () => { pressed = true; }, true);
+  document.addEventListener('mouseup', () => { pressed = false; }, true);
+  window.addEventListener('blur', () => { pressed = false; });
+  window.addEventListener('focus', () => { focusedAt = performance.now(); });
+  document.addEventListener('selectionchange', () => {
+    if (!pressed && (!document.hasFocus() || performance.now() - focusedAt < 500)) offer();
+  });
+}
 // All text nodes under root, excluding SVG (mermaid output) subtrees — anchoring
 // inside a diagram is too brittle, so those comments render as orphaned instead.
 // script/style source is skipped for a different reason: it is not displayed, so a
@@ -1444,17 +1456,18 @@ const CMT_MATCH_SRC = ${JSON.stringify(CMT_MATCH_JS)};
 const CMT_FRAME_CSS = '<style>.cmt-hl{background:color-mix(in srgb, currentColor 22%, transparent);border-bottom:2px solid color-mix(in srgb, currentColor 55%, transparent);cursor:pointer}</style>';
 const CMT_FRAME_BODY = CMT_MATCH_SRC + ';(function(){' +
   'function post(m){parent.postMessage(m,"*");}' +
-  // Selection is reported on mouseup only (not selectionchange): the host shows a
-  // click-to-comment button, so a half-dragged selection must not arm it.
-  'addEventListener("mouseup",function(e){' +
+  // A dragged selection is reported on mouseup only (not selectionchange): the host shows
+  // a click-to-comment button, so a half-dragged selection must not arm it.
+  'addEventListener("mouseup",function(){sendSel(0);});onFoundSelection(function(){sendSel(1);});' +
+  'function sendSel(found){' +
     'var s=null;try{s=getSelection();}catch(_){}' +
-    'if(!s||s.isCollapsed||!s.rangeCount){post({__scratchSel:1,quote:""});return;}' +
+    'if(!s||s.isCollapsed||!s.rangeCount){post({__scratchSel:1,found:found,quote:""});return;}' +
     'var r=s.getRangeAt(0),a=cmtAnchorFromRange(document.body,r);' +
-    'if(!a){post({__scratchSel:1,quote:""});return;}' +
+    'if(!a){post({__scratchSel:1,found:found,quote:""});return;}' +
     'var b=r.getBoundingClientRect();' +
-    'post({__scratchSel:1,quote:a.quote,prefix:a.prefix,suffix:a.suffix,' +
+    'post({__scratchSel:1,found:found,quote:a.quote,prefix:a.prefix,suffix:a.suffix,' +
       'left:b.left,top:b.top,bottom:b.bottom,width:b.width,height:b.height});' +
-  '});' +
+  '}' +
   'function mark(cid){var t=null;[].forEach.call(document.querySelectorAll(".cmt-hl"),' +
     'function(sp){if(!t&&sp.dataset.cid===cid)t=sp;});return t;}' +
   // The host owns the popover (it has the pad data and the edit/delete actions), so
@@ -5262,6 +5275,10 @@ function ensureCmtAdd() {
 document.addEventListener('mouseup', (e) => {
   if (!commentsVisible) return;
   if (e.target && e.target.closest && e.target.closest('.cmt-pop, .cmt-add')) return;
+  offerCmtAdd(e.clientX || 0, e.clientY || 0);
+});
+onFoundSelection(() => { if (commentsVisible && !cmtPopEl) offerCmtAdd(0, 0); });
+function offerCmtAdd(x, y) {
   const md = previewEl.querySelector('.md');
   if (!md || !currentRef) { hideCmtAdd(); return; }
   let sel = null;
@@ -5271,10 +5288,10 @@ document.addEventListener('mouseup', (e) => {
   if (!md.contains(range.commonAncestorContainer)) { hideCmtAdd(); return; }
   const anchor = cmtAnchorFromRange(md, range);
   if (!anchor) { hideCmtAdd(); return; }
-  let rect = { left: e.clientX || 0, top: e.clientY || 0, bottom: (e.clientY || 0) };
+  let rect = { left: x, top: y, bottom: y };
   try { const r = range.getBoundingClientRect(); if (r && (r.width || r.height || r.left || r.top)) rect = r; } catch (_) {}
   armCmtAdd(anchor, rect);
-});
+}
 
 function armCmtAdd(anchor, rect) {
   pendingSel = { anchor, rect };
@@ -5314,6 +5331,7 @@ function cmtRectFromFrame(w, d) {
   };
 }
 function onFrameSelection(w, d) {
+  if (d.found && cmtPopEl) return;
   // Only the full-file preview frame, never an inline ![](x.html) embed: a comment
   // there would anchor to text the note's own entry has no record of.
   if (!commentsVisible || !currentRef || frameByWindow(w) !== previewFrame()) { hideCmtAdd(); return; }

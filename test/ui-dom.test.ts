@@ -3131,6 +3131,31 @@ test("frame script reports unfindable quotes to the host instead of dropping the
     expect(document.querySelectorAll(".cmt-hl").length).toBe(1);
   }));
 
+test("frame script reports a selection the browser's find bar left, but not a keyboard one", () =>
+  inFrame("<p>alpha beta gamma</p>", (posts) => {
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector("p")!);
+    let focused = true;
+    document.hasFocus = () => focused;
+    const change = () => document.dispatchEvent(new Event("selectionchange"));
+    const quotes = () => posts.filter((p) => p.__scratchSel === 1).map((p) => p.quote);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    posts.length = 0;
+    change();
+    expect(quotes()).toEqual([]);
+    focused = false;
+    change();
+    expect(quotes()).toEqual(["alpha beta gamma"]);
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    change();
+    expect(quotes()).toHaveLength(2);
+    document.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    change();
+    expect(quotes()).toHaveLength(2);
+  }));
+
 test("a second push re-marks from scratch rather than nesting spans", () =>
   inFrame("<p>alpha beta gamma</p>", (posts) => {
     pushComments([anchor("beta")]);
