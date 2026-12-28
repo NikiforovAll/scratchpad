@@ -8,7 +8,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { decodeEntities } from "./comments.ts";
 import { type Pad, pathKey, resolveEntryPath, toPosix } from "./discovery.ts";
 import { hasManifest, MANIFEST_NAME, manifestPath, type RelatedRef, sanitizeRelated } from "./manifest.ts";
-import { classify, hrefToAbs, imageSrcToken, inlineAssetPath, MD_JS } from "./ui/render.ts";
+import { classify, decodeFragment, hrefToAbs, imageSrcToken, inlineAssetPath, MD_JS } from "./ui/render.ts";
 
 export type LintRule =
   | "broken-link"
@@ -119,14 +119,6 @@ const isMarkdown = (path: string) => classify(path) === "markdown";
 const isRemote = (dest: string) => /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i.test(dest) && !/^file:/i.test(dest);
 /** The destination without a "title" and without <...>. */
 const bareDest = (dest: string) => dest.replace(/\s+(?:"[^"]*"|'[^']*')$/, "").replace(/^<(.*)>$/, "$1");
-
-function decodeFragment(hash: string): string {
-  try {
-    return decodeURIComponent(hash);
-  } catch {
-    return hash;
-  }
-}
 
 /** Markdown files under the pad dir. A folder with its own manifest is another pad. */
 async function findNotes(dir: string): Promise<string[]> {

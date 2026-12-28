@@ -3063,6 +3063,85 @@ test("clicking a mark asks the host to open the popover for that comment", () =>
     expect(click.cid).toBe("c-4");
   }));
 
+async function linkRelay(): Promise<string> {
+  const html = await renderHtmlPad("H", "<body><p>x</p></body>");
+  const from = html.indexOf("const LINK_RELAY =");
+  return new Function(html.slice(from, html.indexOf("const FRAME_ZOOM =", from)) + "; return LINK_RELAY;")() as string;
+}
+
+test("frame script hands file and outside links to the host and keeps the rest", async () => {
+  const body = await linkRelay();
+  GlobalRegistrator.register();
+  try {
+    const posts = runFrame(
+      body,
+      '<a id="f" href="sub/p.html#s"><b>file</b></a><a id="w" href="https://e.com">w</a><a id="h" href="#t%20x">h</a>' +
+        '<a id="d" href="data:text/plain,x">d</a><a id="own" href="p.html">own</a><p id="t x">t</p>',
+    );
+    let scrolled = 0;
+    document.getElementById("t x")!.scrollIntoView = () => void scrolled++;
+    document.getElementById("own")!.addEventListener("click", (e) => e.preventDefault());
+    const fire = (sel: string, type = "click", button = 0) => {
+      const e = new MouseEvent(type, { bubbles: true, cancelable: true, composed: true, button });
+      document.querySelector(sel)!.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(fire("#f b")).toBe(true);
+    expect(fire("#w", "auxclick", 1)).toBe(true);
+    expect(fire("#h")).toBe(true);
+    expect(fire("#d")).toBe(false);
+    expect(fire("#f", "auxclick", 2)).toBe(false);
+    fire("#own");
+    expect(posts.map((p) => p.href)).toEqual(["sub/p.html#s", "https://e.com"]);
+    expect(scrolled).toBe(1);
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+});
+
+test("a frame's link opens its file only after a real click in that frame", async () => {
+  const dir = join(root, "l");
+  const m = newManifest("L");
+  await mkdir(join(dir, "d"), { recursive: true });
+  await writeFile(join(dir, "note.md"), "# Note\n\n![flow](d/flow.html)\n");
+  await writeFile(join(dir, "d", "flow.html"), '<a href="near.html#s">n</a>');
+  await writeFile(join(dir, "d", "near.html"), "<h1>near</h1>");
+  m.files.push({ path: "note.md", type: "note" }, { path: "d/near.html", type: "note" });
+  await writeManifest(dir, m);
+  const html = await renderHtml(await buildView([{ dir, manifest: await readManifest(dir) } as Pad]), "L");
+  await boot(html);
+  try {
+    const frame = document.querySelector("iframe.htmlframe") as HTMLIFrameElement;
+    const send = (href: unknown, source: unknown = frame.contentWindow) =>
+      window.dispatchEvent(new MessageEvent("message", { data: { __scratchLink: 1, href }, source } as any));
+    const file = () => document.querySelector(".pfile")!.getAttribute("title");
+    const activation = { isActive: false };
+    Object.defineProperty(navigator, "userActivation", { value: activation, configurable: true });
+    let active: unknown = frame;
+    Object.defineProperty(document, "activeElement", { get: () => active, configurable: true });
+
+    send("near.html");
+    expect(file()).toBe("note.md");
+    activation.isActive = true;
+    active = document.body;
+    send("near.html");
+    expect(file()).toBe("note.md");
+    active = frame;
+    send("near.html", window);
+    send({ href: 1 });
+    expect(file()).toBe("note.md");
+    for (const net of ["\\\\host\\x.md", "%5C%5Chost/x.md", "//host/x.md", "file://host/x.md"]) {
+      send(net);
+      expect(document.body.textContent).toContain("Linked file not found");
+    }
+    send("near.html#s");
+    expect(file()).toBe("d/near.html");
+    expect(document.querySelector("iframe.htmlframe")!.getAttribute("srcdoc")).toContain('var A="s"');
+  } finally {
+    await teardown();
+  }
+});
+
 // buildHtmlIndex blanks script/style, so matching them here would resolve a quote
 // to text the CLI can never see — reported as found, but invisible and unreachable.
 test("script and style source is not matchable in the frame", () =>

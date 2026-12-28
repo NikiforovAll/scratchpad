@@ -110,6 +110,26 @@ test("resolvePeek returns null for missing files, directories and bad payloads",
   expect(await resolvePeek({ fromAbs: 1, href: "loose.md" })).toBeNull();
 });
 
+test("buildView collects the links of HTML files and of embedded HTML", async () => {
+  const dir = join(root, "pad");
+  await mkdir(join(dir, "d"), { recursive: true });
+  await writeFile(join(dir, "page.html"), `<a class="x" href='loose.md#h'>l</a><a data-href="no.md">n</a><!doctype html><a\nhref=a&amp;b.md>q</a>` +
+    `<a href="\\\\host\\x.md">u</a><a href="%5C%5Chost/x.md">e</a><a href="file://host/x.md">f</a>`, "utf8");
+  await writeFile(join(dir, "note.md"), "![flow](d/flow.html)\n", "utf8");
+  await writeFile(join(dir, "d", "flow.html"), '<a href="near.md">n</a><a href="../loose.md">up</a><a href="https://example.com">w</a>', "utf8");
+  for (const f of ["loose.md", "no.md", "a&b.md", "d/near.md"]) await writeFile(join(dir, f), "# x\n", "utf8");
+  const m = newManifest("P");
+  m.files.push({ path: "page.html", type: "note" }, { path: "note.md", type: "note" });
+  await writeManifest(dir, m);
+  const [pv] = await buildView([{ dir, manifest: await readManifest(dir) }], undefined, { linked: true });
+  expect(pv!.linkKeys).toEqual({
+    "page.html::loose.md": posix(join(dir, "loose.md")),
+    "page.html::a&b.md": posix(join(dir, "a&b.md")),
+    "note.md::d/near.md": posix(join(dir, "d", "near.md")),
+    "note.md::d/../loose.md": posix(join(dir, "loose.md")),
+  });
+});
+
 test("buildView embeds linked unregistered files only when asked, one level deep", async () => {
   const pad = await makePad();
   const [plain] = await buildView([pad]);

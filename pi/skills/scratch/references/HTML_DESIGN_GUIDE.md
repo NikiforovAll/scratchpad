@@ -52,6 +52,12 @@ affordances inside a diagram that expect to reach you; they can't.
 - **Keep it compact — one concept, aim for ≤ ~600px tall.** The frame grows to
   whatever you draw, so a sprawling page just makes a giant frame to scroll past.
 
+## Links
+
+`<a href="other.html#part">` works as a markdown link does: the viewer opens the file,
+from the folder of the HTML file that holds the link. `#id` scrolls inside the page.
+`https:` and `mailto:` open outside.
+
 ## Built-in kit — reach for it before writing CSS
 
 Every embed gets a kit baked in (no network, survives export). Bare `button`,

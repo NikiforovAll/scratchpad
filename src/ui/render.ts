@@ -11,7 +11,7 @@ import pkg from "../../package.json" with { type: "json" };
 import { FONT_PRESETS, type FontSlot, MEASURE_DEFAULT, MEASURE_MAX, MEASURE_MIN, READING_FONTS, READING_SIZES, SIDEBAR_SIDES, type ScratchConfig } from "../config.ts";
 import { type Pad, type SetRole, exportFileSlug, pathKey, resolveEntryPath, toPosix } from "../discovery.ts";
 import { type Comment, DEFAULT_TYPE, type FileEntry, type Layout, MANIFEST_NAME } from "../manifest.ts";
-import { type CommentItem, toCommentItems } from "../comments.ts";
+import { type CommentItem, decodeEntities, toCommentItems } from "../comments.ts";
 import { UI_FONT_CSS_CDN, subsetsFor, uiFontCss } from "./fonts.ts";
 import { KIT_CSS, KIT_SVG_DEFS } from "./kit.ts";
 import { COLOR_THEMES, DEFAULT_COLOR_THEME, THEME_CSS } from "./theme.ts";
@@ -122,7 +122,7 @@ export interface PadView {
    * nothing leaks into exports). Lets the client recognize a link to a hidden file
    * and ask the host to reveal it for the session. */
   hiddenPaths?: string[];
-  /** Unregistered files the pad's markdown links to, keyed by absolute posix path
+  /** Unregistered files the pad's documents link to, keyed by absolute posix path
    * (see collectLinkedViews). Export-only: a live page asks the host on click. */
   linked?: Record<string, FileView>;
   /** "<file path>::<href as written, sans #fragment>" → key into `linked`, so the
@@ -135,7 +135,7 @@ export interface PadView {
   xrefs?: Record<string, { dir: string; path: string }>;
 }
 
-/** Links from each pad's markdown to files registered in OTHER pads of the view,
+/** Links from each pad's documents to files registered in OTHER pads of the view,
  * resolved here with node:path so the client only looks them up. */
 function collectCrossPadLinks(view: PadView[]): void {
   if (view.length < 2) return;
@@ -143,7 +143,7 @@ function collectCrossPadLinks(view: PadView[]): void {
   for (const p of view) for (const f of p.files) owner.set(pathKey(f.abs), { dir: p.dir, path: f.path });
   for (const p of view) {
     const xrefs: Record<string, { dir: string; path: string }> = {};
-    for (const { key, abs } of markdownLinks(p.files)) {
+    for (const { key, abs } of documentLinks(p.files)) {
       const hit = owner.get(pathKey(abs));
       if (hit && hit.dir !== p.dir) xrefs[key] = hit;
     }
@@ -151,17 +151,53 @@ function collectCrossPadLinks(view: PadView[]): void {
   }
 }
 
-/** Local file links (`[text](href)`, not images) in the files' markdown: `key` is
+/** Local file links in the files' markdown (`[text](href)`, not images), in HTML
+ * files, and in the HTML a markdown file embeds: `key` is
  * "<file path>::<href sans #fragment>", the lookup key the client uses. */
-function* markdownLinks(files: FileView[]): Generator<{ key: string; abs: string }> {
+function* documentLinks(files: FileView[]): Generator<{ key: string; abs: string }> {
   for (const f of files) {
-    if (f.kind !== "markdown" || !f.content) continue;
-    for (const m of f.content.matchAll(/(^|[^!])\[[^\]]*\]\(([^)]+)\)/g)) {
-      const href = imageSrcToken(m[2]!).split("#")[0]!;
+    if (!f.content) continue;
+    for (const raw of f.kind === "markdown" ? markdownHrefs(f) : f.kind === "html" ? htmlHrefs(f.content) : []) {
+      const href = raw.split("#")[0]!;
       const abs = hrefToAbs(f.abs, href);
       if (abs) yield { key: f.path + "::" + href, abs };
     }
   }
+}
+
+function* markdownHrefs(f: FileView): Generator<string> {
+  for (const m of f.content!.matchAll(/(^|[^!])\[[^\]]*\]\(([^)]+)\)/g)) yield imageSrcToken(m[2]!);
+  for (const [src, body] of Object.entries(f.assets ?? {})) {
+    if (HTML_EXT.has(extname(src).toLowerCase())) for (const href of htmlHrefs(body)) yield embedHref(src, href);
+  }
+}
+
+/** A network path is left out: an export reads the files these links name, and reading
+ * one sends the user's Windows credentials to the host an untrusted page picked. */
+function* htmlHrefs(html: string): Generator<string> {
+  for (const m of html.matchAll(/<a\s(?:[^<>]*?\s)?(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+    const href = decodeEntities(m[1] ?? m[2] ?? m[3]!).trim();
+    if (!isNetworkHref(href)) yield href;
+  }
+}
+
+// These three also run in the client page (CLIENT_TAIL_JS emits their source).
+export function decodeFragment(hash: string): string {
+  try {
+    return decodeURIComponent(hash);
+  } catch {
+    return hash;
+  }
+}
+
+function isNetworkHref(href: string): boolean {
+  try { href = decodeURI(href); } catch {}
+  return /^[\s<]*([\\/]{2}|file:(?!\/\/\/[^\\/]))/i.test(href);
+}
+
+/** A link in an embedded page, rewritten as if its markdown file held it. */
+function embedHref(src: string, href: string): string {
+  return /^([\\/]|[a-z][a-z0-9+.-]*:)/i.test(href) ? href : src.replace(/[^\\/]*$/, "") + href;
 }
 
 /** Every FileView the page may render — sidebar files plus link-embedded ones. */
@@ -447,7 +483,7 @@ async function collectLinkedViews(
   known: Set<string>,
 ): Promise<Pick<PadView, "linked" | "linkKeys">> {
   const linkKeys: Record<string, string> = {};
-  for (const { key, abs } of markdownLinks(files)) if (!known.has(pathKey(abs))) linkKeys[key] = toPosix(abs);
+  for (const { key, abs } of documentLinks(files)) if (!known.has(pathKey(abs))) linkKeys[key] = toPosix(abs);
   const linked: Record<string, FileView> = {};
   await Promise.all(
     [...new Set(Object.values(linkKeys))].map(async (key) => {
@@ -1261,6 +1297,14 @@ const KIT = (function () {
 // (least of all a closing one) appears in this source — this whole block is itself
 // emitted inside the host page's own script element, where a closing tag would end it.
 const KEY_RELAY = 'addEventListener("keydown",function(e){var x=e.target;if(x&&(x.tagName==="INPUT"||x.tagName==="TEXTAREA"||x.isContentEditable))return;parent.postMessage({__scratchKey:1,key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,altKey:e.altKey,shiftKey:e.shiftKey},"*");});';
+const LINK_RELAY = 'function H(id){var t=id&&(document.getElementById(id)||document.getElementsByName(id)[0]);'
+  + 'if(t)t.scrollIntoView();else if(!id||id==="top")scrollTo(0,0);}'
+  + 'function L(e){if(e.defaultPrevented||e.button>1)return;'
+  + 'var a=e.composedPath().find(function(n){return/^(a|area)$/.test(n.localName);}),h=a&&(a.getAttribute("href")||a.getAttribute("xlink:href"));'
+  + 'if(h==null)return;h=h.trim();if(/^[a-z][a-z0-9+.-]+:/i.test(h)&&!/^(https?|mailto|file):/i.test(h))return;e.preventDefault();'
+  + 'if(h&&h[0]!=="#")parent.postMessage({__scratchLink:1,href:h},"*");'
+  + 'else{h=h.slice(1);try{h=decodeURIComponent(h);}catch(_){}H(h);}}'
+  + 'addEventListener("click",L);addEventListener("auxclick",L);';
 // Scale (fit-to-width / +/-) inside a frame. The HOST decides the factor — only it
 // knows the frame's box — and the frame applies it and reports its NATURAL size back.
 // transform:scale, not CSS zoom: zoom reflows, so fitting a wide table would re-wrap
@@ -1312,16 +1356,20 @@ const FRAME_ZOOM = 'var Z=1;'
 // Dropped in full window (boxed), where the author's full-viewport layout is right.
 // Shipped in htmlFrameDoc; FRAME_ZOOM toggles it by id.
 const FIT_CSS = '<style id="__scratchFit">html,body{min-height:0!important;height:auto!important}</style>';
-const frameScript = (observe) => '<' + 'script>(function(){' + FRAME_ZOOM
-  + (observe ? 'document.documentElement.style.overflowY="hidden";var o=new ResizeObserver(P);o.observe(document.documentElement);if(document.body)o.observe(document.body);' : '')
-  + 'addEventListener("load",P);P();' + KEY_RELAY + '})();' + '<' + '/script>';
-const FRAME_SCRIPT = frameScript(true);
 // For a STANDALONE .html preview: that frame is the author's own document (no kit, no
 // auto-sizing — the host sizes it from CSS and ignores the height it reports), but it
 // must not trap the keyboard — without this, clicking into a full-window page leaves
 // Esc with nowhere to go — and it gets the same fit/zoom as an embed. No
 // ResizeObserver here: one report at load is all the host needs to fit it.
-const KEY_RELAY_SCRIPT = frameScript(false);
+// anchor: the #id a link asked for. This script can run before the browser gives the frame
+// its size, and images that load late move the target, so it lands again on resize and load
+// until the reader scrolls.
+const frameScript = (observe, anchor) => '<' + 'script>(function(){' + FRAME_ZOOM
+  + (observe ? 'document.documentElement.style.overflowY="hidden";var o=new ResizeObserver(P);o.observe(document.documentElement);if(document.body)o.observe(document.body);' : '')
+  + 'addEventListener("load",P);P();' + KEY_RELAY + LINK_RELAY
+  + (anchor ? 'var A=' + JSON.stringify(anchor).replace(/</g, '\\u003c') + ',S=scrollY,G=function(){if(scrollY===S){H(A);S=scrollY;}};G();addEventListener("load",G);addEventListener("resize",G);' : '')
+  + '})();' + '<' + '/script>';
+const FRAME_SCRIPT = frameScript(true);
 // Prepended, so an author's own scrollbar rule wins — a default, not an override (the
 // properties inherit, so this reaches their inner scrollers too). Theme-neutral gray
 // because, unlike htmlFrameDoc, we must not force color-scheme here: that would repaint
@@ -1518,7 +1566,7 @@ function mdInline(s) {
     // Wrapped so the expand-to-full-window chip has a positioning context; the
     // chip is wired in enhance (the html here is a string, not live nodes yet).
     if (/\.html?$/i.test(src) && a && a[src] != null)
-      return hold('<span class="htmlembed"><iframe class="htmlframe" sandbox="allow-scripts" srcdoc="' +
+      return hold('<span class="htmlembed"><iframe class="htmlframe" data-src="' + esc(src) + '" sandbox="allow-scripts" srcdoc="' +
         esc(htmlFrameDoc(a[src])) + '" title="' + alt + '"></iframe>' +
         EMBED_CHIP + '</span>');
     // Eager (not lazy): this is a local, self-contained viewer, so lazy buys
@@ -2065,6 +2113,7 @@ function armHtmlFrames() {
     // Comment traffic out of a standalone .html preview frame. Rects arrive in the
     // FRAME's viewport coords, so they are offset by the iframe's own box before
     // any host UI is placed against them (see cmtRectFromFrame).
+    if (e.data.__scratchLink === 1) { onFrameLink(frameOf(e.source), e.data.href); return; }
     if (e.data.__scratchWheel === 1) { wheelScale(frameOf(e.source), e.data.down); return; }
     if (e.data.__scratchSel === 1) { onFrameSelection(e.source, e.data); return; }
     if (e.data.__scratchCmtClick === 1) {
@@ -2853,7 +2902,7 @@ function renderPreview(pad, f, nav) {
     ? codePre(' class="language-html"', esc(f.content))
     // Sandboxed with allow-scripts so interactive author pages run their own JS;
     // opaque-origin iframe still blocks host/parent access. srcdoc is attr-escaped.
-    : '<iframe class="htmlframe" sandbox="allow-scripts" srcdoc="' + esc(FRAME_SCROLLBAR + followTheme(f.content, resolvedMode() === 'dark') + KEY_RELAY_SCRIPT + CMT_FRAME_SCRIPT) + '"></iframe>';
+    : '<iframe class="htmlframe" sandbox="allow-scripts" srcdoc="' + esc(FRAME_SCROLLBAR + followTheme(f.content, resolvedMode() === 'dark') + frameScript(false, nav && nav.anchor) + CMT_FRAME_SCRIPT) + '"></iframe>';
   else if ((f.kind === 'code' || f.kind === 'text') && f.content != null) {
     const cls = f.lang ? ' class="language-' + esc(normLang(f.lang)) + '"' : '';
     bodyHtml = codePre(cls, esc(f.content));
@@ -4403,11 +4452,32 @@ function flashTarget(el) {
   flashEl = el;
   flashTimer = setTimeout(() => { el.classList.remove('anchor-flash'); flashEl = flashTimer = null; }, 10000);
 }
-previewEl.addEventListener('click', (e) => {
+function onPreviewLink(e) {
+  if (e.button > 1) return;
   const a = e.target.closest && e.target.closest('a');
   if (!a) return;
   e.preventDefault();
-  const href = a.getAttribute('href') || '';
+  openLink(a.getAttribute('href') || '');
+}
+previewEl.addEventListener('click', onPreviewLink);
+// A middle click left to the browser would open the bare path, which the server refuses.
+previewEl.addEventListener('auxclick', onPreviewLink);
+const decodeFragment = ${decodeFragment};
+const embedHref = ${embedHref};
+const isNetworkHref = ${isNetworkHref};
+// A link clicked inside a frame. The page there is untrusted and can post this message
+// without a click, so it counts only while the browser itself reports a recent click or
+// key press (a frame cannot fake that) and the frame has the focus. A network path is
+// refused: opening one sends the user's Windows credentials to the host it names.
+function onFrameLink(frame, href) {
+  const ua = navigator.userActivation;
+  if (!frame || document.activeElement !== frame || !ua || !ua.isActive) return;
+  if (typeof href !== 'string' || !href || href[0] === '#') return;
+  if (isNetworkHref(href)) { showToast('Linked file not found'); return; }
+  openLink(frame.dataset.src ? embedHref(frame.dataset.src, href) : href);
+}
+// Follow a link of the open file, whether its markdown or a frame holds it.
+function openLink(href) {
   if (/^(https?:|mailto:)/i.test(href)) {
     const wv = window.chrome && window.chrome.webview;
     if (wv) wv.postMessage({ __glimpse_open: href }); else window.open(href, '_blank');
@@ -4416,7 +4486,7 @@ previewEl.addEventListener('click', (e) => {
   if (!currentRef || !href) return;
   const hashAt = href.indexOf('#');
   const filePart = hashAt >= 0 ? href.slice(0, hashAt) : href;
-  const hash = hashAt >= 0 ? decodeURIComponent(href.slice(hashAt + 1)) : '';
+  const hash = hashAt >= 0 ? decodeFragment(href.slice(hashAt + 1)) : '';
   // Pure in-page anchor [x](#heading): scroll within the current doc (ids assigned
   // by buildToc on every render). No re-render, so no scroll-restore to fight.
   if (!filePart) {
@@ -4445,7 +4515,7 @@ previewEl.addEventListener('click', (e) => {
   // Nothing in the manifest matches: a file on disk that was never registered,
   // inside the pad or elsewhere. Peek at it without adding it to the sidebar.
   if (currentRef.f.abs) requestPeek(pad, currentRef.f, filePart, hash);
-});
+}
 
 // ---------------------------------------------------------------------------
 // In-place Excalidraw editing (live viewer only). The scene JSON rides on

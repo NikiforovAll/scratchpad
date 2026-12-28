@@ -592,7 +592,7 @@ describe("in-frame comment plumbing", () => {
 
   test("the standalone preview frame is handed the comment script", async () => {
     const html = await page();
-    expect(html).toContain("KEY_RELAY_SCRIPT + CMT_FRAME_SCRIPT");
+    expect(html).toContain("frameScript(false, nav && nav.anchor) + CMT_FRAME_SCRIPT");
     expect(html).toContain("__scratchSel");
     expect(html).toContain("__scratchCmtClick");
     expect(html).toContain("__scratchCmtReady");
