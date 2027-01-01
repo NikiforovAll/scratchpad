@@ -2031,10 +2031,10 @@ function linkMatcher(from, filePart) {
 function headingSlugger() {
   const used = {};
   return (t) => {
-    // GFM slug: drop everything but [a-z0-9], space and hyphen, then map each
+    // GFM slug: drop all but letters, digits, _, space and hyphen, then map each
     // space to ONE hyphen. Must NOT collapse runs — "A — B" loses the em-dash to
     // two spaces → "a--b" (double hyphen), which is the id GitHub/the author links to.
-    let base = (t || '').toLowerCase().replace(/[^a-z0-9 -]+/g, '').replace(/ /g, '-').replace(/^-+|-+$/g, '') || 'section';
+    let base = (t || '').trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]+/gu, '').replace(/ /g, '-') || 'section';
     if (used[base] == null) { used[base] = 0; return base; }
     return base + '-' + (++used[base]);
   };

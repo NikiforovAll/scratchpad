@@ -239,6 +239,23 @@ test("heading ids follow GFM slugging: punctuation dropped, spaces kept 1:1 (no 
   }
 });
 
+test("heading ids keep letters of every language, _ and a leading hyphen, as on GitHub", async () => {
+  const cases = { "Огляд змін": "огляд-змін", "Café notes": "café-notes", "snake_case name": "snake_case-name", "🚀 Start": "-start" };
+  const html = await renderPadWithContent(
+    `[jump](#огляд-змін)\n\n${Object.keys(cases).map((h) => `## ${h}\n\nbody\n`).join("\n")}`,
+  );
+  await boot(html);
+  try {
+    const md = document.querySelector("#preview .md")!;
+    expect(Array.from(md.querySelectorAll("h2"), (h) => h.id)).toEqual(Object.values(cases));
+    const scrolled = armAnchorScroll(300);
+    (md.querySelector("p a") as any).click();
+    expect(scrolled()).toBe(300 - ANCHOR_GAP);
+  } finally {
+    await teardown();
+  }
+});
+
 test("autolinks: angle-bracket <url>/<mailto>/<email>, bare URLs and www. all become anchors", async () => {
   const html = await renderPadWithContent(
     [
